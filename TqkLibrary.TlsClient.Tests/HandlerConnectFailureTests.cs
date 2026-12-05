@@ -51,6 +51,29 @@ namespace TqkLibrary.TlsClient.Tests
             Assert.Equal(3, server.Connections);
         }
 
+        /// <summary>
+        /// A TCP connect failure (SocketException, not an IOException) sent no byte, so it must be retried like a
+        /// failed handshake, and the last attempt must surface the original SocketException.
+        /// </summary>
+        [Fact]
+        public async Task TcpConnectFailure_IsRetried_AndSurfacesSocketException()
+        {
+            int calls = 0;
+            using var handler = new TlsImpersonateHandler(Http11Profile())
+            {
+                TransportFactory = (ep, ct) =>
+                {
+                    Interlocked.Increment(ref calls);
+                    throw new SocketException((int)SocketError.ConnectionRefused);
+                },
+            };
+            using var invoker = new HttpMessageInvoker(handler);
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://localhost:1/x");
+
+            await Assert.ThrowsAsync<SocketException>(() => invoker.SendAsync(req, CancellationToken.None));
+            Assert.Equal(3, Volatile.Read(ref calls));
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static async Task SendFailingRequestAsync(int port, List<WeakReference> transports)
         {

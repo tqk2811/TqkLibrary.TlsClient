@@ -180,7 +180,7 @@ namespace TqkLibrary.TlsClient
         /// <summary>The TCP/TLS connection could not be established, so no request byte was sent.</summary>
         private sealed class ConnectionNotEstablishedException : IOException
         {
-            public ConnectionNotEstablishedException(IOException inner) : base(inner.Message, inner) { }
+            public ConnectionNotEstablishedException(Exception inner) : base(inner.Message, inner) { }
         }
 
         private async Task<HttpResponseMessage> EstablishAndSendAsync(string host, int port, string key, HttpRequestMessage request, CancellationToken ct)
@@ -203,7 +203,9 @@ namespace TqkLibrary.TlsClient
                     ImpersonatedTlsStream tls;
                     string alpn;
                     try { (tls, alpn) = await ConnectAsync(host, port, ct).ConfigureAwait(false); }
-                    catch (IOException ex) { throw new ConnectionNotEstablishedException(ex); }
+                    // A refused/timed-out TCP connect surfaces as SocketException (not an IOException): no byte
+                    // was sent, so it is as safe to retry as a failed handshake.
+                    catch (Exception ex) when (ex is IOException || ex is SocketException) { throw new ConnectionNotEstablishedException(ex); }
                     if (string.Equals(alpn, "h2", StringComparison.Ordinal))
                     {
                         h2 = new Http2Connection(tls, Profile.Http2);
