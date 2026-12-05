@@ -2,13 +2,6 @@
 
 Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, vị trí, vì sao nên làm, ngày ghi. Xử lý xong thì xoá mục trong cùng commit.
 
-### [Vừa] Kết nối HTTP/2 bị rò khi EnableConnectionReuse = false
-
-- **Vấn đề**: khi tắt reuse, kết nối h2 mới không được lưu vào `_h2` và chỉ bị `Dispose` khi gửi lỗi. Gửi thành công thì không ai dispose: `OnStreamConsumerDisposed` chỉ trả slot stream, không đóng kết nối, nên socket + vòng đọc nền sống tới khi server đóng.
-- **Vị trí**: `TqkLibrary.TlsClient/TlsImpersonateHandler.cs:170-186`, `TqkLibrary.TlsClient/Http2/Http2Connection.cs:437-450`.
-- **Vì sao**: mỗi request mở một socket không bao giờ đóng phía client, cạn socket/thread khi tải cao.
-- **Ngày ghi**: 2026-11-30
-
 ### [Vừa] Kiểm tra hostname không hỗ trợ địa chỉ IP (SAN iPAddress)
 
 - **Vấn đề**: `HostnameVerifier` chỉ đọc SAN `dNSName` (tag 2), bỏ qua `iPAddress` (tag 7). Truy cập `https://<IP>/` với chứng chỉ hợp lệ cho IP luôn báo `RemoteCertificateNameMismatch`.

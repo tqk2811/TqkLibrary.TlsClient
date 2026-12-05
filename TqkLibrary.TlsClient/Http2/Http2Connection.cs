@@ -85,6 +85,12 @@ namespace TqkLibrary.TlsClient.Http2
         }
 
         /// <summary>
+        /// When true the connection disposes itself once its last stream is released (used when connection reuse
+        /// is off: nobody else holds the connection, so it would otherwise stay open until the server closes it).
+        /// </summary>
+        internal bool CloseWhenIdle { get; set; }
+
+        /// <summary>
         /// Atomically reserves a concurrent-stream slot. Returns false when the connection is unusable or at
         /// the server's MAX_CONCURRENT_STREAMS limit (the caller should open a new connection instead).
         /// </summary>
@@ -436,6 +442,7 @@ namespace TqkLibrary.TlsClient.Http2
                 _streams.TryRemove(st.Id, out _);
                 st.Data.Writer.TryComplete();
             }
+            bool idle;
             lock (_stateLock)
             {
                 if (st != null)
@@ -444,7 +451,9 @@ namespace TqkLibrary.TlsClient.Http2
                     st.Ended = true;
                 }
                 _activeStreams--;
+                idle = _activeStreams == 0;
             }
+            if (idle && CloseWhenIdle) Dispose();
         }
 
         private void OnStreamConsumerDisposed(StreamState st, bool drained)
@@ -453,12 +462,15 @@ namespace TqkLibrary.TlsClient.Http2
             st.Data.Writer.TryComplete();
             if (!drained && IsUsable)
                 _ = TryResetAsync(st.Id, Http2ErrorCode.Cancel); // tell the server to stop sending
+            bool idle;
             lock (_stateLock)
             {
                 if (st.Ended) return;
                 st.Ended = true;
                 _activeStreams--;
+                idle = _activeStreams == 0;
             }
+            if (idle && CloseWhenIdle) Dispose();
         }
 
         private async Task TryResetAsync(int streamId, Http2ErrorCode code)

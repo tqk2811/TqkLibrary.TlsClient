@@ -37,6 +37,23 @@ namespace TqkLibrary.TlsClient.Tests
             static void Write(Stream s, byte[] b) => s.Write(b, 0, b.Length);
         }
 
+        /// <summary>A CloseWhenIdle connection (reuse off) must close itself once the response body is disposed.</summary>
+        [Fact]
+        public async Task CloseWhenIdle_DisposesConnectionAfterResponseConsumed()
+        {
+            var srv = new ProgrammableDuplexStream(); // never hits EOF, so only CloseWhenIdle can close it
+            srv.Feed(ServerResponse());
+            var conn = new Http2Connection(srv, Http2FingerprintConfig.Chrome()) { CloseWhenIdle = true };
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://example.com/p");
+
+            using (var res = await conn.SendAsync(req, CancellationToken.None))
+            {
+                Assert.Equal("hi", await res.Content.ReadAsStringAsync());
+            }
+
+            Assert.False(conn.IsUsable);
+        }
+
         [Fact]
         public async Task EmitsChromeFingerprint_AndParsesResponse()
         {

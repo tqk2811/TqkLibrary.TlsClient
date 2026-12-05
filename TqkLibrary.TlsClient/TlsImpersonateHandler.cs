@@ -208,7 +208,7 @@ namespace TqkLibrary.TlsClient
                     catch (Exception ex) when (ex is IOException || ex is SocketException) { throw new ConnectionNotEstablishedException(ex); }
                     if (string.Equals(alpn, "h2", StringComparison.Ordinal))
                     {
-                        h2 = new Http2Connection(tls, Profile.Http2);
+                        h2 = new Http2Connection(tls, Profile.Http2) { CloseWhenIdle = !EnableConnectionReuse };
                         h2.TryBeginStream(); // reserve our slot on the fresh connection
                         if (EnableConnectionReuse) _h2[key] = h2;
                     }
@@ -223,8 +223,8 @@ namespace TqkLibrary.TlsClient
 
                 if (h2 is not null)
                 {
-                    try { return await h2.SendReservedAsync(request, ct).ConfigureAwait(false); }
-                    catch { if (!EnableConnectionReuse) h2.Dispose(); throw; }
+                    // Without reuse the connection closes itself when this stream is released (CloseWhenIdle).
+                    return await h2.SendReservedAsync(request, ct).ConfigureAwait(false);
                 }
                 return await SendOverHttp1Async(h1!, key, request, ct).ConfigureAwait(false);
             }
