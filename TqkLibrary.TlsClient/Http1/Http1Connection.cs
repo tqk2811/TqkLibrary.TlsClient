@@ -212,7 +212,8 @@ namespace TqkLibrary.TlsClient.Http1
                 if (_pos >= _len)
                 {
                     await FillAsync(ct).ConfigureAwait(false);
-                    if (_len == 0) return sb.ToString(); // EOF
+                    // EOF before the blank line ending the head: the response is truncated, not complete.
+                    if (_len == 0) throw new IOException("Connection closed before the HTTP/1.1 response headers were complete.");
                 }
                 byte b = _buf[_pos++];
                 if (++_headBytes > MaxResponseHeadSize)

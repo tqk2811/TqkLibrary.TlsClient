@@ -44,13 +44,6 @@ Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, v
 - **Vì sao**: treo request có body thay vì báo lỗi rõ. Sửa: kiểm khoảng 16384..16777215 và <= 2^31-1, ngoài khoảng thì Fault.
 - **Ngày ghi**: 2026-11-30
 
-### [Thấp] EOF giữa khối header HTTP/1.1 bị coi là hết header
-
-- **Vấn đề**: `ReadLineAsync` trả chuỗi rỗng khi EOF, vòng đọc header hiểu là dòng trống kết thúc header, nên response bị cắt cụt vẫn được trả về như hợp lệ.
-- **Vị trí**: `TqkLibrary.TlsClient/Http1/Http1Connection.cs:104-105`, `TqkLibrary.TlsClient/Http1/Http1Connection.cs:178`.
-- **Vì sao**: nên ném `IOException` khi EOF trước dòng trống.
-- **Ngày ghi**: 2026-11-30
-
 ### [Thấp] Wildcard chứng chỉ và CN fallback lỏng hơn chuẩn
 
 - **Vấn đề**: `MatchesPattern` chấp nhận `*.com`/`*.co.uk` (không yêu cầu ít nhất 2 nhãn sau wildcard) và vẫn dùng CN khi không có SAN (RFC 6125/CA-B Forum đã bỏ, `SslStream` trên .NET mới cũng không dùng khi có SAN).

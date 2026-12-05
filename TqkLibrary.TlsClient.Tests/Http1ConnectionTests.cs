@@ -38,6 +38,18 @@ namespace TqkLibrary.TlsClient.Tests
             Assert.DoesNotContain("Connection: close", written);
         }
 
+        /// <summary>EOF before the blank line that ends the head is a truncated response, not an empty header line.</summary>
+        [Fact]
+        public async Task EofInsideResponseHead_Throws()
+        {
+            const string raw = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n";
+            var dup = new DuplexTestStream(Encoding.ASCII.GetBytes(raw));
+            var conn = new Http1Connection(dup, new FlagDisposable());
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://example.com/");
+
+            await Assert.ThrowsAsync<IOException>(() => conn.SendAsync(req, CancellationToken.None));
+        }
+
         /// <summary>A response head that never ends must fail once it passes the size cap, not grow forever.</summary>
         [Fact]
         public async Task OversizedResponseHead_Throws()
