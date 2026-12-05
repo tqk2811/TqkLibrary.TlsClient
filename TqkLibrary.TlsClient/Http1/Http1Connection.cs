@@ -38,10 +38,18 @@ namespace TqkLibrary.TlsClient.Http1
         /// </summary>
         public Action<bool>? OnResponseDrained { get; set; }
 
+        /// <summary>
+        /// Whether any byte of the response to the current request has been received. A failure while this is
+        /// still false (the write failed, or EOF before the status line) means a reused keep-alive connection was
+        /// already dead, so the server did not process the request and it can be replayed whatever its method.
+        /// </summary>
+        public bool ResponseBytesReceived { get; private set; }
+
         public async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             _pos = 0;
             _len = 0; // reset the read buffer for a reused (keep-alive) connection
+            ResponseBytesReceived = false;
             await WriteRequestAsync(request, ct).ConfigureAwait(false);
             return await ReadResponseAsync(request, ct).ConfigureAwait(false);
         }
@@ -218,11 +226,13 @@ namespace TqkLibrary.TlsClient.Http1
                 _pos = 0;
                 _len = _seed.Length;
                 _seed = null;
+                ResponseBytesReceived = _len > 0;
                 return;
             }
             if (_buf.Length < 8192) _buf = new byte[8192]; // we may have adopted a small seed buffer previously
             _pos = 0;
             _len = await _stream.ReadAsync(_buf, 0, _buf.Length, ct).ConfigureAwait(false);
+            if (_len > 0) ResponseBytesReceived = true;
         }
 
         private static bool IsHost(string name) => string.Equals(name, "Host", StringComparison.OrdinalIgnoreCase);

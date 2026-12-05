@@ -150,7 +150,11 @@ namespace TqkLibrary.TlsClient
                     if (rented is not null)
                     {
                         try { return await SendOverHttp1Async(rented, key, request, cancellationToken).ConfigureAwait(false); }
-                        catch (IOException ex) when (attempt < MaxConnectAttempts && replayable) { lastError = ex; rented.Dispose(); continue; }
+                        // A reused connection that failed before any response byte arrived was already dead (closed
+                        // by the server while idle): the request was not processed, so replay it even if not
+                        // idempotent, like SocketsHttpHandler. Fresh connections (step 3) get no such leeway.
+                        catch (IOException ex) when (attempt < MaxConnectAttempts && (replayable || !rented.Http1!.ResponseBytesReceived))
+                        { lastError = ex; rented.Dispose(); continue; }
                         catch { rented.Dispose(); throw; }
                     }
                 }

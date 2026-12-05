@@ -37,6 +37,110 @@ namespace TqkLibrary.TlsClient.Tests
             Assert.Equal(expectedRequests, server.RequestsReceived);
         }
 
+        /// <summary>
+        /// A pooled keep-alive connection the server closed while idle fails before any response byte arrives:
+        /// the request was not processed, so even a POST is replayed on a fresh connection (like SocketsHttpHandler).
+        /// </summary>
+        [Fact]
+        public async Task PostOnReusedConnectionClosedWhileIdle_IsRetriedOnFreshConnection()
+        {
+            using var server = new CloseAfterResponseTlsServer();
+            TlsProfile profile = TlsProfile.Chrome();
+            profile.Alpn = new List<string> { "http/1.1" };
+            using var handler = new TlsImpersonateHandler(profile) { InsecureSkipVerify = true };
+            using var client = new HttpClient(handler);
+
+            using (HttpResponseMessage first = await client.PostAsync($"https://localhost:{server.Port}/a", new StringContent("1")))
+                Assert.Equal("ok", await first.Content.ReadAsStringAsync()); // drained -> connection pooled
+            Assert.True(await server.FirstConnectionClosed.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+            await Task.Delay(200); // let the close reach the client
+
+            using HttpResponseMessage second = await client.PostAsync($"https://localhost:{server.Port}/b", new StringContent("2"));
+
+            Assert.Equal("ok", await second.Content.ReadAsStringAsync());
+            Assert.Equal(2, server.RequestsReceived);
+            Assert.Equal(2, handler.ConnectionsCreated);
+        }
+
+        /// <summary>Answers one request per connection (keep-alive, no "Connection: close"), then closes it.</summary>
+        private sealed class CloseAfterResponseTlsServer : IDisposable
+        {
+            private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+            private readonly X509Certificate2 _cert = TestCertificates.CreateLocalhost();
+            private int _requests;
+
+            public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+            public int RequestsReceived => Volatile.Read(ref _requests);
+            public TaskCompletionSource<bool> FirstConnectionClosed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public CloseAfterResponseTlsServer()
+            {
+                _listener.Start();
+                _ = AcceptLoopAsync();
+            }
+
+            private async Task AcceptLoopAsync()
+            {
+                while (true)
+                {
+                    TcpClient tcp;
+                    try { tcp = await _listener.AcceptTcpClientAsync(); }
+                    catch { return; }
+                    _ = HandleAsync(tcp);
+                }
+            }
+
+            private async Task HandleAsync(TcpClient tcp)
+            {
+                try
+                {
+                    using (tcp)
+                    using (var ssl = new SslStream(tcp.GetStream()))
+                    {
+                        await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                        {
+                            ServerCertificate = _cert,
+                            EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                            ApplicationProtocols = new List<SslApplicationProtocol> { SslApplicationProtocol.Http11 },
+                        });
+                        var buf = new byte[8192];
+                        var sb = new StringBuilder();
+                        int headEnd;
+                        while ((headEnd = sb.ToString().IndexOf("\r\n\r\n", StringComparison.Ordinal)) < 0)
+                        {
+                            int n = await ssl.ReadAsync(buf, 0, buf.Length);
+                            if (n == 0) return;
+                            sb.Append(Encoding.ASCII.GetString(buf, 0, n));
+                        }
+                        string head = sb.ToString(0, headEnd);
+                        int cl = 0;
+                        foreach (string line in head.Split("\r\n"))
+                            if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                                cl = int.Parse(line.Substring(15).Trim());
+                        while (sb.Length - headEnd - 4 < cl)
+                        {
+                            int n = await ssl.ReadAsync(buf, 0, buf.Length);
+                            if (n == 0) return;
+                            sb.Append(Encoding.ASCII.GetString(buf, 0, n));
+                        }
+                        Interlocked.Increment(ref _requests);
+                        byte[] resp = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                        await ssl.WriteAsync(resp, 0, resp.Length);
+                        await ssl.FlushAsync();
+                        await Task.Delay(100);
+                    }
+                }
+                catch { /* client went away */ }
+                finally { FirstConnectionClosed.TrySetResult(true); }
+            }
+
+            public void Dispose()
+            {
+                _listener.Stop();
+                _cert.Dispose();
+            }
+        }
+
         private sealed class DroppingTlsServer : IDisposable
         {
             private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
