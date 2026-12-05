@@ -78,18 +78,20 @@ namespace TqkLibrary.TlsClient
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             HttpResponseMessage response = await SendCoreAsync(request, cancellationToken).ConfigureAwait(false);
-            ApplyDecompression(response);
+            await ApplyDecompressionAsync(response, cancellationToken).ConfigureAwait(false);
             return response;
         }
 
-        private void ApplyDecompression(HttpResponseMessage response)
+        private async Task ApplyDecompressionAsync(HttpResponseMessage response, CancellationToken ct)
         {
             if (AutomaticDecompression == DecompressionMethods.None) return;
             var contentEncoding = response.Content.Headers.ContentEncoding;
             if (contentEncoding.Count == 0) return;
 
             string encoding = contentEncoding.Last().ToLowerInvariant();
-            Stream source = response.Content.ReadAsStream();
+            Stream source;
+            try { source = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false); }
+            catch { response.Dispose(); throw; }
             Stream? decompressed = encoding switch
             {
                 "gzip" when (AutomaticDecompression & DecompressionMethods.GZip) != 0 => new GZipStream(source, CompressionMode.Decompress),

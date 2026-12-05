@@ -2,13 +2,6 @@
 
 Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, vị trí, vì sao nên làm, ngày ghi. Xử lý xong thì xoá mục trong cùng commit.
 
-### [Thấp] Giải nén dùng ReadAsStream đồng bộ
-
-- **Vấn đề**: `ApplyDecompression` gọi `response.Content.ReadAsStream()` (bản đồng bộ) trong pipeline async.
-- **Vị trí**: `TqkLibrary.TlsClient/TlsImpersonateHandler.cs:91`.
-- **Vì sao**: với content không phải stream có sẵn sẽ chặn thread; nên chuyển sang `ReadAsStreamAsync` trong `SendAsync`.
-- **Ngày ghi**: 2026-11-30
-
 ### [Thấp] SemaphoreSlim theo host không bao giờ được dọn
 
 - **Vấn đề**: `_connectGates` thêm một `SemaphoreSlim` cho mỗi host:port, không xoá và không dispose (kể cả trong `Dispose`).
