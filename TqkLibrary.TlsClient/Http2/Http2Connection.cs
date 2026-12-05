@@ -309,6 +309,8 @@ namespace TqkLibrary.TlsClient.Http2
                 switch ((Http2SettingId)id)
                 {
                     case Http2SettingId.InitialWindowSize:
+                        // RFC 9113 6.5.2: above 2^31-1 is a FLOW_CONTROL_ERROR (it would wrap to a negative int).
+                        if (value > int.MaxValue) throw new IOException($"Invalid SETTINGS_INITIAL_WINDOW_SIZE {value}.");
                         lock (_windowLock)
                         {
                             long delta = (long)value - _serverInitialWindow;
@@ -320,6 +322,8 @@ namespace TqkLibrary.TlsClient.Http2
                         lock (_stateLock) _maxConcurrentStreams = value > int.MaxValue ? int.MaxValue : (int)value;
                         break;
                     case Http2SettingId.MaxFrameSize:
+                        // RFC 9113 6.5.2: must be within 2^14..2^24-1 (0 would stall body uploads forever).
+                        if (value < 16384 || value > 16777215) throw new IOException($"Invalid SETTINGS_MAX_FRAME_SIZE {value}.");
                         lock (_windowLock) _serverMaxFrameSize = (int)value;
                         break;
                 }

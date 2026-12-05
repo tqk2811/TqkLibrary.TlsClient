@@ -37,6 +37,29 @@ namespace TqkLibrary.TlsClient.Tests
             static void Write(Stream s, byte[] b) => s.Write(b, 0, b.Length);
         }
 
+        /// <summary>Out-of-range server SETTINGS (RFC 9113 6.5.2) must fault the connection, not hang a body upload.</summary>
+        [Theory]
+        [InlineData(5, 0u)]           // MAX_FRAME_SIZE 0: chunk size would always be 0
+        [InlineData(5, 16777216u)]    // MAX_FRAME_SIZE above 2^24-1
+        [InlineData(4, 0x80000000u)]  // INITIAL_WINDOW_SIZE above 2^31-1
+        public async Task InvalidServerSettings_FaultConnection(ushort id, uint value)
+        {
+            var srv = new ProgrammableDuplexStream();
+            byte[] setting = { (byte)(id >> 8), (byte)id, (byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value };
+            srv.Feed(Frame(0x4, 0x0, 0, setting));
+            var conn = new Http2Connection(srv, Http2FingerprintConfig.Chrome());
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://example.com/p")
+            {
+                Content = new ByteArrayContent(new byte[100]),
+            };
+
+            Task<HttpResponseMessage> send = conn.SendAsync(req, CancellationToken.None);
+            Task done = await Task.WhenAny(send, Task.Delay(TimeSpan.FromSeconds(10)));
+
+            Assert.Same(send, done);
+            await Assert.ThrowsAnyAsync<IOException>(() => send);
+        }
+
         /// <summary>A CONTINUATION flood (header block without END_HEADERS growing forever) must fault the connection.</summary>
         [Fact]
         public async Task ContinuationFlood_FaultsInsteadOfBufferingForever()

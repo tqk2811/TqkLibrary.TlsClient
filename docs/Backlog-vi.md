@@ -30,13 +30,6 @@ Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, v
 - **Vì sao**: crawler gọi nhiều host thì dictionary phình mãi.
 - **Ngày ghi**: 2026-11-30
 
-### [Thấp] SETTINGS của server không được kiểm hợp lệ
-
-- **Vấn đề**: `ApplyServerSettings` nhận `MAX_FRAME_SIZE` bất kỳ (0 làm `SendBodyAsync` lặp chờ mãi vì chunk luôn 0) và `INITIAL_WINDOW_SIZE` > 2^31-1 ép `(int)` ra số âm; RFC 9113 §6.5.2 yêu cầu báo PROTOCOL/FLOW_CONTROL_ERROR.
-- **Vị trí**: `TqkLibrary.TlsClient/Http2/Http2Connection.cs:286-311`.
-- **Vì sao**: treo request có body thay vì báo lỗi rõ. Sửa: kiểm khoảng 16384..16777215 và <= 2^31-1, ngoài khoảng thì Fault.
-- **Ngày ghi**: 2026-11-30
-
 ### [Thấp] Wildcard chứng chỉ và CN fallback lỏng hơn chuẩn
 
 - **Vấn đề**: `MatchesPattern` chấp nhận `*.com`/`*.co.uk` (không yêu cầu ít nhất 2 nhãn sau wildcard) và vẫn dùng CN khi không có SAN (RFC 6125/CA-B Forum đã bỏ, `SslStream` trên .NET mới cũng không dùng khi có SAN).
