@@ -17,11 +17,16 @@ namespace TqkLibrary.TlsClient.Http1
     /// </summary>
     internal sealed class Http1Connection
     {
+        // Cap on the whole response head (status line + headers, interim 1xx included), like HttpClient's
+        // MaxResponseHeadersLength with headroom: a server that never ends a line can't exhaust memory.
+        internal const int MaxResponseHeadSize = 256 * 1024;
+
         private readonly Stream _stream;
         private readonly IDisposable _owner;
         private byte[] _buf = new byte[8192];
         private int _pos;
         private int _len;
+        private int _headBytes; // bytes of the current response head read so far (see MaxResponseHeadSize)
         private byte[]? _seed; // bytes over-read past the previous response (start of this one), consumed first
 
         /// <param name="stream">Plaintext stream (e.g. an authenticated <c>ImpersonatedTlsStream</c>).</param>
@@ -50,6 +55,7 @@ namespace TqkLibrary.TlsClient.Http1
             _pos = 0;
             _len = 0; // reset the read buffer for a reused (keep-alive) connection
             ResponseBytesReceived = false;
+            _headBytes = 0;
             await WriteRequestAsync(request, ct).ConfigureAwait(false);
             return await ReadResponseAsync(request, ct).ConfigureAwait(false);
         }
@@ -209,6 +215,8 @@ namespace TqkLibrary.TlsClient.Http1
                     if (_len == 0) return sb.ToString(); // EOF
                 }
                 byte b = _buf[_pos++];
+                if (++_headBytes > MaxResponseHeadSize)
+                    throw new IOException($"HTTP/1.1 response headers exceed {MaxResponseHeadSize} bytes.");
                 if (b == (byte)'\n')
                 {
                     if (sb.Length > 0 && sb[sb.Length - 1] == '\r') sb.Length--;

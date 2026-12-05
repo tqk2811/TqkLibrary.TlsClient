@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -35,6 +36,18 @@ namespace TqkLibrary.TlsClient.Tests
             Assert.StartsWith("GET /path?q=1 HTTP/1.1\r\n", written);
             Assert.Contains("Host: example.com\r\n", written);
             Assert.DoesNotContain("Connection: close", written);
+        }
+
+        /// <summary>A response head that never ends must fail once it passes the size cap, not grow forever.</summary>
+        [Fact]
+        public async Task OversizedResponseHead_Throws()
+        {
+            string raw = "HTTP/1.1 200 OK\r\nX-Big: " + new string('a', Http1Connection.MaxResponseHeadSize) + "\r\n\r\n";
+            var dup = new DuplexTestStream(Encoding.ASCII.GetBytes(raw));
+            var conn = new Http1Connection(dup, new FlagDisposable());
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://example.com/");
+
+            await Assert.ThrowsAsync<IOException>(() => conn.SendAsync(req, CancellationToken.None));
         }
 
         [Fact]

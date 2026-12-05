@@ -16,13 +16,6 @@ Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, v
 - **Vì sao**: timeout của một request làm hỏng các request song song. Sửa: ghi frame bằng `_lifetime.Token`, token request chỉ dùng khi chờ lock/window rồi gửi RST_STREAM.
 - **Ngày ghi**: 2026-11-30
 
-### [Vừa] Không giới hạn kích thước khối header (CONTINUATION flood, HPACK) và dòng header HTTP/1.1
-
-- **Vấn đề**: `_hdrBuf` gom CONTINUATION không giới hạn; `HpackDecoder.SetMaxDynamicSize` nhận mọi giá trị server gửi (RFC 7541 §6.3 bắt buộc không vượt SETTINGS_HEADER_TABLE_SIZE), `DecodeInteger` không chặn tràn số (shift > 28 cho giá trị âm). HTTP/1.1 `ReadLineAsync` gom một dòng/khối header vô hạn.
-- **Vị trí**: `TqkLibrary.TlsClient/Http2/Http2Connection.cs:337-346`, `TqkLibrary.TlsClient/Http2/Hpack/HpackDecoder.cs:61-77`, `TqkLibrary.TlsClient/Http2/Hpack/HpackDecoder.cs:109-113`, `TqkLibrary.TlsClient/Http1/Http1Connection.cs:170-188`.
-- **Vì sao**: server độc/proxy MITM làm client hết bộ nhớ (CVE-2024 CONTINUATION flood). Sửa: giới hạn tổng header (vd 256KB, như `MaxResponseHeadersLength`), kiểm size update <= giá trị đã quảng bá, chặn tràn integer.
-- **Ngày ghi**: 2026-11-30
-
 ### [Vừa] Body HTTP/1.1 đọc đồng bộ trong Task.Run, không hủy được
 
 - **Vấn đề**: `Http1ContentStream.ReadAsync` bọc `Read` đồng bộ trong `Task.Run(..., ct)`; token chỉ có tác dụng trước khi task chạy, còn `_inner.Read` (TLS native) chặn thread pool tới khi có dữ liệu. Hủy/timeout khi đang đọc body không có tác dụng và chiếm một thread mỗi lượt đọc.

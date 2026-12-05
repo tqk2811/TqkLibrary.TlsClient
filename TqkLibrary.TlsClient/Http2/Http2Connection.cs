@@ -27,6 +27,10 @@ namespace TqkLibrary.TlsClient.Http2
     /// </summary>
     public sealed class Http2Connection : IDisposable
     {
+        // Cap on one compressed header block (HEADERS + CONTINUATION), like HttpClient's 64KB
+        // MaxResponseHeadersLength with headroom: blocks a CONTINUATION flood from exhausting memory.
+        internal const int MaxHeaderBlockSize = 256 * 1024;
+
         private static readonly byte[] Preface = Encoding.ASCII.GetBytes("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
 
         private readonly Stream _stream;
@@ -342,7 +346,7 @@ namespace TqkLibrary.TlsClient.Http2
             _hdrStreamId = f.StreamId;
             _hdrEndStream = (f.Flags & (byte)Http2FrameFlags.EndStream) != 0;
             byte[] fragment = ExtractHeaderBlockFragment(f.Payload, f.Flags);
-            _hdrBuf.Write(fragment, 0, fragment.Length);
+            AppendHeaderFragment(fragment);
             if ((f.Flags & (byte)Http2FrameFlags.EndHeaders) != 0) FinishHeaderBlock();
             else _expectContinuation = true;
         }
@@ -350,12 +354,19 @@ namespace TqkLibrary.TlsClient.Http2
         private void HandleContinuation(Frame f)
         {
             if (!_expectContinuation || f.StreamId != _hdrStreamId) throw new IOException("Unexpected CONTINUATION frame.");
-            _hdrBuf.Write(f.Payload, 0, f.Payload.Length);
+            AppendHeaderFragment(f.Payload);
             if ((f.Flags & (byte)Http2FrameFlags.EndHeaders) != 0)
             {
                 _expectContinuation = false;
                 FinishHeaderBlock();
             }
+        }
+
+        private void AppendHeaderFragment(byte[] fragment)
+        {
+            if (_hdrBuf.Length + fragment.Length > MaxHeaderBlockSize)
+                throw new IOException($"HTTP/2 header block exceeds {MaxHeaderBlockSize} bytes.");
+            _hdrBuf.Write(fragment, 0, fragment.Length);
         }
 
         private void FinishHeaderBlock()

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using TqkLibrary.TlsClient.Http2.Hpack;
 using Xunit;
 
@@ -69,6 +70,24 @@ namespace TqkLibrary.TlsClient.Tests
                 Assert.Equal(input[i].Value, decoded[i].Value);
             }
         }
+
+        [Fact] // RFC 7541 6.3: a size update above the advertised SETTINGS_HEADER_TABLE_SIZE is a decoding error.
+        public void SizeUpdate_AboveAdvertisedLimit_Throws()
+        {
+            Decode(new HpackDecoder(4096), "3fe11f"); // 4096: allowed
+            Assert.Throws<IOException>(() => Decode(new HpackDecoder(4096), "3fe21f")); // 4097
+        }
+
+        [Fact] // An integer that overflows int32 must be rejected, not wrap to a negative value.
+        public void Integer_Overflow_Throws()
+            => Assert.Throws<IOException>(() => Decode(new HpackDecoder(), "3fffffffff0f"));
+
+        [Theory] // Truncated blocks must fail as IOException (protocol error), not IndexOutOfRange.
+        [InlineData("3f")]
+        [InlineData("4005")]
+        [InlineData("400161")]
+        public void Truncated_Throws(string hex)
+            => Assert.Throws<IOException>(() => Decode(new HpackDecoder(), hex));
 
         [Fact] // Dynamic table reuse across header blocks on the same decoder (RFC 7541 C.3.1 -> C.3.2).
         public void DynamicTable_ReusedAcrossBlocks()

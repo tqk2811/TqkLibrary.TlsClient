@@ -37,6 +37,26 @@ namespace TqkLibrary.TlsClient.Tests
             static void Write(Stream s, byte[] b) => s.Write(b, 0, b.Length);
         }
 
+        /// <summary>A CONTINUATION flood (header block without END_HEADERS growing forever) must fault the connection.</summary>
+        [Fact]
+        public async Task ContinuationFlood_FaultsInsteadOfBufferingForever()
+        {
+            var srv = new ProgrammableDuplexStream();
+            srv.Feed(Frame(0x4, 0x0, 0, Array.Empty<byte>()));
+            srv.Feed(Frame(0x1, 0x0, 1, new byte[] { 0x88 })); // HEADERS without END_HEADERS
+            byte[] chunk = new byte[16384];
+            for (int i = 0; i * chunk.Length <= Http2Connection.MaxHeaderBlockSize; i++)
+                srv.Feed(Frame(0x9, 0x0, 1, chunk));
+            var conn = new Http2Connection(srv, Http2FingerprintConfig.Chrome());
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://example.com/p");
+
+            Task<HttpResponseMessage> send = conn.SendAsync(req, CancellationToken.None);
+            Task done = await Task.WhenAny(send, Task.Delay(TimeSpan.FromSeconds(10)));
+
+            Assert.Same(send, done);
+            await Assert.ThrowsAnyAsync<IOException>(() => send);
+        }
+
         /// <summary>A CloseWhenIdle connection (reuse off) must close itself once the response body is disposed.</summary>
         [Fact]
         public async Task CloseWhenIdle_DisposesConnectionAfterResponseConsumed()
