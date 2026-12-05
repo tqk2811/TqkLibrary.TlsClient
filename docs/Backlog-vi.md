@@ -2,13 +2,6 @@
 
 Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, vị trí, vì sao nên làm, ngày ghi. Xử lý xong thì xoá mục trong cùng commit.
 
-### [Vừa] Hủy một request HTTP/2 giữa lúc ghi frame giết cả kết nối dùng chung
-
-- **Vấn đề**: `SendReservedAsync` truyền token của request vào `_stream.WriteAsync`/`FlushAsync` (HEADERS) và `WriteFrameLockedAsync` (DATA). Với `ImpersonatedTlsStream`, hủy token gọi `AbortTransport` (dispose transport), nên mọi stream khác đang multiplex trên cùng kết nối đều lỗi; nếu không dispose thì frame ghi dở lại làm lệch framing.
-- **Vị trí**: `TqkLibrary.TlsClient/Http2/Http2Connection.cs:153-154`, `TqkLibrary.TlsClient/Http2/Http2Connection.cs:222-223`, `TqkLibrary.TlsClient/Native/ImpersonatedTlsStream.cs:211-221`.
-- **Vì sao**: timeout của một request làm hỏng các request song song. Sửa: ghi frame bằng `_lifetime.Token`, token request chỉ dùng khi chờ lock/window rồi gửi RST_STREAM.
-- **Ngày ghi**: 2026-11-30
-
 ### [Thấp] Giải nén dùng ReadAsStream đồng bộ
 
 - **Vấn đề**: `ApplyDecompression` gọi `response.Content.ReadAsStream()` (bản đồng bộ) trong pipeline async.

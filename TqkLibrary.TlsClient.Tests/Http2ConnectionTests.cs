@@ -37,6 +37,74 @@ namespace TqkLibrary.TlsClient.Tests
             static void Write(Stream s, byte[] b) => s.Write(b, 0, b.Length);
         }
 
+        /// <summary>
+        /// Cancelling one request while its HEADERS write is pending must not cancel the write itself: on a real
+        /// ImpersonatedTlsStream that aborts the transport shared by every multiplexed stream.
+        /// </summary>
+        [Fact]
+        public async Task CancelDuringWrite_DoesNotCancelSharedTransportWrite()
+        {
+            var srv = new GatedWriteStream();
+            var conn = new Http2Connection(srv, Http2FingerprintConfig.Chrome());
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://example.com/p");
+            using var cts = new CancellationTokenSource();
+
+            Task<HttpResponseMessage> send = conn.SendAsync(req, cts.Token);
+            await srv.WriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            cts.Cancel();
+            await Task.Delay(100);
+            srv.OpenGate();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(srv.WriteCancelled, "the request token reached the transport write");
+            Assert.True(conn.IsUsable);
+            conn.Dispose();
+        }
+
+        /// <summary>Reads block until disposed; the first write blocks until <see cref="OpenGate"/>.</summary>
+        private sealed class GatedWriteStream : Stream
+        {
+            private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource WriteStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public bool WriteCancelled { get; private set; }
+
+            public void OpenGate() => _gate.TrySetResult();
+
+            public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            {
+                WriteStarted.TrySetResult();
+                try { await _gate.Task.WaitAsync(cancellationToken); }
+                catch (OperationCanceledException) { WriteCancelled = true; throw; }
+            }
+
+            public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                await _closed.Task.WaitAsync(cancellationToken);
+                return 0;
+            }
+
+            public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+                => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override void Flush() { }
+            public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+            public override bool CanRead => true;
+            public override bool CanWrite => true;
+            public override bool CanSeek => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+
+            protected override void Dispose(bool disposing)
+            {
+                _closed.TrySetResult();
+                base.Dispose(disposing);
+            }
+        }
+
         /// <summary>Out-of-range server SETTINGS (RFC 9113 6.5.2) must fault the connection, not hang a body upload.</summary>
         [Theory]
         [InlineData(5, 0u)]           // MAX_FRAME_SIZE 0: chunk size would always be 0

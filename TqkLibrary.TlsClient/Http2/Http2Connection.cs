@@ -160,8 +160,11 @@ namespace TqkLibrary.TlsClient.Http2
 
                     byte[] toSend = outBuf.ToArray();
                     Trace?.Invoke($"send {toSend.Length}B preface={sentPreface} stream={st.Id}");
-                    await _stream.WriteAsync(toSend, 0, toSend.Length, cancellationToken).ConfigureAwait(false);
-                    await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                    // Write with the connection's token, not the request's: cancelling a write midway would abort
+                    // the shared transport (ImpersonatedTlsStream) or leave a half-written frame, breaking every
+                    // other stream multiplexed on this connection. The request token only bounds the lock wait.
+                    await _stream.WriteAsync(toSend, 0, toSend.Length, _lifetime.Token).ConfigureAwait(false);
+                    await _stream.FlushAsync(_lifetime.Token).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -171,6 +174,12 @@ namespace TqkLibrary.TlsClient.Http2
                 if (hasBody)
                 {
                     try { await SendBodyAsync(st, body!, cancellationToken).ConfigureAwait(false); }
+                    catch (OperationCanceledException)
+                    {
+                        // HEADERS opened the stream without END_STREAM: tell the server we're abandoning it.
+                        await TryResetAsync(st.Id, Http2ErrorCode.Cancel).ConfigureAwait(false);
+                        throw;
+                    }
                     catch (IOException) when (st.Headers.Task.IsFaulted && st.Headers.Task.Exception!.InnerException is Http2StreamRefusedException refused)
                     {
                         // A GOAWAY that refused this stream also stops the body upload: report the refusal (retryable).
@@ -236,6 +245,7 @@ namespace TqkLibrary.TlsClient.Http2
                 }
 
                 bool last = offset + chunk >= body.Length;
+                // The request token only bounds the wait for the write lock (see WriteFrameLockedAsync).
                 await WriteFrameLockedAsync(Http2FrameType.Data,
                     (byte)(last ? Http2FrameFlags.EndStream : Http2FrameFlags.None), st.Id, body, offset, chunk, ct).ConfigureAwait(false);
                 offset += chunk;
@@ -616,6 +626,8 @@ namespace TqkLibrary.TlsClient.Http2
         private Task WriteFrameLockedAsync(Http2FrameType type, byte flags, int streamId, byte[] payload, CancellationToken ct)
             => WriteFrameLockedAsync(type, flags, streamId, payload, 0, payload.Length, ct);
 
+        /// <param name="ct">Bounds only the wait for the write lock; the frame itself is written with the connection's
+        /// lifetime token so a cancelled request never aborts the shared transport or leaves a half-written frame.</param>
         private async Task WriteFrameLockedAsync(Http2FrameType type, byte flags, int streamId, byte[] payload, int offset, int length, CancellationToken ct)
         {
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
@@ -632,8 +644,8 @@ namespace TqkLibrary.TlsClient.Http2
                 frame[7] = (byte)(streamId >> 8);
                 frame[8] = (byte)streamId;
                 if (length > 0) Buffer.BlockCopy(payload, offset, frame, 9, length);
-                await _stream.WriteAsync(frame, 0, frame.Length, ct).ConfigureAwait(false);
-                await _stream.FlushAsync(ct).ConfigureAwait(false);
+                await _stream.WriteAsync(frame, 0, frame.Length, _lifetime.Token).ConfigureAwait(false);
+                await _stream.FlushAsync(_lifetime.Token).ConfigureAwait(false);
             }
             finally
             {
