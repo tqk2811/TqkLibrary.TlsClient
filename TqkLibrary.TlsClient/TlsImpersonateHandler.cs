@@ -121,8 +121,10 @@ namespace TqkLibrary.TlsClient
 
             // A request that may already have reached the server is only replayed when its method is idempotent
             // (RFC 9110 9.2.2): replaying a POST/PATCH could duplicate an order or a payment. A failure while
-            // establishing a new connection (ConnectionNotEstablishedException) is always safe to retry. The body
-            // itself is replay-safe: both protocol paths read it with ReadAsByteArrayAsync, which buffers it.
+            // establishing a new connection (ConnectionNotEstablishedException) is always safe to retry,
+            // and so is a stream the HTTP/2 server refused (Http2StreamRefusedException): it was not processed
+            // (RFC 9113 8.7). The body itself is replay-safe: both protocol paths read it with
+            // ReadAsByteArrayAsync, which buffers it.
             bool replayable = IsIdempotent(request.Method);
 
             IOException? lastError = null;
@@ -132,7 +134,13 @@ namespace TqkLibrary.TlsClient
                 if (EnableConnectionReuse && TryRentHttp2(key, out Http2Connection? h2))
                 {
                     try { return await h2!.SendReservedAsync(request, cancellationToken).ConfigureAwait(false); }
-                    catch (IOException ex) when (attempt < MaxConnectAttempts && replayable && !h2!.IsUsable) { lastError = ex; RemoveH2(key, h2!); continue; }
+                    catch (IOException ex) when (attempt < MaxConnectAttempts &&
+                                                 (ex is Http2StreamRefusedException || (replayable && !h2!.IsUsable)))
+                    {
+                        lastError = ex;
+                        if (!h2!.IsUsable) RemoveH2(key, h2!);
+                        continue;
+                    }
                 }
 
                 // 2) Reuse a pooled keep-alive HTTP/1.1 connection.
@@ -149,7 +157,7 @@ namespace TqkLibrary.TlsClient
 
                 // 3) Establish a fresh connection (serialized per host so a burst doesn't open N connections).
                 try { return await EstablishAndSendAsync(host, port, key, request, cancellationToken).ConfigureAwait(false); }
-                catch (IOException ex) when (attempt < MaxConnectAttempts && (replayable || ex is ConnectionNotEstablishedException)) { lastError = ex; }
+                catch (IOException ex) when (attempt < MaxConnectAttempts && (replayable || ex is ConnectionNotEstablishedException || ex is Http2StreamRefusedException)) { lastError = ex; }
                 catch (ConnectionNotEstablishedException ex)
                 {
                     // The private retry marker must not escape: surface the original connect/handshake error.

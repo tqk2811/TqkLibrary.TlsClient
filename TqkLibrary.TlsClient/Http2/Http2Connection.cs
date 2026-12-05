@@ -159,7 +159,14 @@ namespace TqkLibrary.TlsClient.Http2
                 }
 
                 if (hasBody)
-                    await SendBodyAsync(st, body!, cancellationToken).ConfigureAwait(false);
+                {
+                    try { await SendBodyAsync(st, body!, cancellationToken).ConfigureAwait(false); }
+                    catch (IOException) when (st.Headers.Task.IsFaulted && st.Headers.Task.Exception!.InnerException is Http2StreamRefusedException refused)
+                    {
+                        // A GOAWAY that refused this stream also stops the body upload: report the refusal (retryable).
+                        throw refused;
+                    }
+                }
 
                 List<KeyValuePair<string, string>> responseHeaders;
                 try
@@ -379,7 +386,10 @@ namespace TqkLibrary.TlsClient.Http2
         {
             if (_streams.TryGetValue(f.StreamId, out var st))
             {
-                var ex = new IOException($"Server reset HTTP/2 stream {f.StreamId}.");
+                uint code = f.Payload.Length >= 4 ? BeUInt32At(f.Payload, 0) : (uint)Http2ErrorCode.InternalError;
+                IOException ex = code == (uint)Http2ErrorCode.RefusedStream
+                    ? new Http2StreamRefusedException($"Server refused HTTP/2 stream {f.StreamId} (REFUSED_STREAM).")
+                    : new IOException($"Server reset HTTP/2 stream {f.StreamId} (error 0x{code:x}).");
                 st.Headers.TrySetException(ex);
                 st.Data.Writer.TryComplete(ex);
             }
@@ -393,7 +403,7 @@ namespace TqkLibrary.TlsClient.Http2
             {
                 if (kv.Key > lastId)
                 {
-                    var ex = new IOException("HTTP/2 stream refused by GOAWAY.");
+                    var ex = new Http2StreamRefusedException("HTTP/2 stream refused by GOAWAY.");
                     kv.Value.Headers.TrySetException(ex);
                     kv.Value.Data.Writer.TryComplete(ex);
                 }
