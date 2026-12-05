@@ -37,11 +37,11 @@ Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, v
 - **Vì sao**: chỉ gây hại khi CA đã cấp sai, nhưng nên siết: từ chối wildcard khi phần sau `*.` có ít hơn 2 nhãn.
 - **Ngày ghi**: 2026-11-30
 
-### [Thấp] Kết nối HTTP/1.1 trả về pool sau khi handler đã Dispose bị rò
+### [Thấp] Pool HTTP/1.1 không có idle timeout
 
-- **Vấn đề**: body đọc xong sau `TlsImpersonateHandler.Dispose` vẫn gọi `_pool.Return`, kết nối nằm lại trong pool đã dọn, không ai đóng. Pool cũng không có idle timeout nên giữ socket server đã đóng.
-- **Vị trí**: `TqkLibrary.TlsClient/TlsImpersonateHandler.cs:199-203`, `TqkLibrary.TlsClient/Pooling/TlsConnectionPool.cs:20-37`.
-- **Vì sao**: rò socket; sửa bằng cờ `_disposed` trong pool (Return sau Dispose thì dispose luôn).
+- **Vấn đề**: kết nối nằm trong `TlsConnectionPool` không có hạn idle, nên pool giữ cả socket mà server đã đóng; lỗi chỉ lộ ở request kế tiếp (rồi được replay). Việc `Return` sau `Dispose` đã sửa (2026-12-06).
+- **Vị trí**: `TqkLibrary.TlsClient/Pooling/TlsConnectionPool.cs`.
+- **Vì sao**: giữ socket chết vô ích; cần chọn thời hạn (vd như `SocketsHttpHandler.PooledConnectionIdleTimeout`) và có thể là API công khai mới, nên cần user quyết.
 - **Ngày ghi**: 2026-11-30
 
 ### [Thấp] Thiếu test cho hủy request giữa chừng và retry
