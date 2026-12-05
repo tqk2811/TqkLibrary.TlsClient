@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -130,8 +131,14 @@ namespace TqkLibrary.TlsClient.Http1
                     string name = line.Substring(0, colon).Trim();
                     string value = line.Substring(colon + 1).Trim();
 
-                    if (string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase) && long.TryParse(value, out long cl))
+                    if (string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Digits only, culture-independent (RFC 9110 8.6): a negative or garbled length is a
+                        // framing error, not "no body" (it used to parse "-1" and return an empty body).
+                        if (!long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out long cl))
+                            throw new IOException("Invalid Content-Length: " + value);
                         contentLength = cl;
+                    }
                     else if (string.Equals(name, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase) &&
                              value.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0)
                         chunked = true;
@@ -199,7 +206,7 @@ namespace TqkLibrary.TlsClient.Http1
             if (sp1 < 0) throw new IOException("Malformed status line: " + line);
             int sp2 = line.IndexOf(' ', sp1 + 1);
             string codeText = sp2 < 0 ? line.Substring(sp1 + 1) : line.Substring(sp1 + 1, sp2 - sp1 - 1);
-            if (!int.TryParse(codeText, out int code)) throw new IOException("Malformed status code: " + line);
+            if (!int.TryParse(codeText, NumberStyles.None, CultureInfo.InvariantCulture, out int code)) throw new IOException("Malformed status code: " + line);
             response.StatusCode = (HttpStatusCode)code;
             if (sp2 >= 0) response.ReasonPhrase = line.Substring(sp2 + 1);
         }

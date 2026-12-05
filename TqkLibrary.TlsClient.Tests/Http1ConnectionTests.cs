@@ -38,6 +38,19 @@ namespace TqkLibrary.TlsClient.Tests
             Assert.DoesNotContain("Connection: close", written);
         }
 
+        [Theory] // A negative/garbled Content-Length is a framing error, not an empty body.
+        [InlineData("-1")]
+        [InlineData("5x")]
+        public async Task InvalidContentLength_Throws(string value)
+        {
+            string raw = "HTTP/1.1 200 OK\r\nContent-Length: " + value + "\r\n\r\nHELLO";
+            var dup = new DuplexTestStream(Encoding.ASCII.GetBytes(raw));
+            var conn = new Http1Connection(dup, new FlagDisposable());
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://example.com/");
+
+            await Assert.ThrowsAsync<IOException>(() => conn.SendAsync(req, CancellationToken.None));
+        }
+
         /// <summary>EOF before the blank line that ends the head is a truncated response, not an empty header line.</summary>
         [Fact]
         public async Task EofInsideResponseHead_Throws()
