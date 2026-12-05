@@ -43,6 +43,33 @@ namespace TqkLibrary.TlsClient.Tests
         }
 
         [Fact]
+        public async Task Head_WithContentLength_HasNoBody_AndNextResponseStaysAligned()
+        {
+            // RFC 9110 9.3.2: a HEAD response has no body even when it carries Content-Length: N.
+            const string raw =
+                "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n" +
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nCD";
+            var dup = new DuplexTestStream(Encoding.ASCII.GetBytes(raw));
+            var conn = new Http1Connection(dup, new FlagDisposable());
+
+            bool? reusable1 = null;
+            conn.OnResponseDrained = r => reusable1 = r;
+            using (var req1 = new HttpRequestMessage(HttpMethod.Head, "https://example.com/1"))
+            using (var resp1 = await conn.SendAsync(req1, CancellationToken.None))
+            {
+                Assert.Empty(await resp1.Content.ReadAsByteArrayAsync());
+            }
+            Assert.True(reusable1);
+
+            conn.OnResponseDrained = _ => { };
+            using (var req2 = new HttpRequestMessage(HttpMethod.Get, "https://example.com/2"))
+            using (var resp2 = await conn.SendAsync(req2, CancellationToken.None))
+            {
+                Assert.Equal("CD", await resp2.Content.ReadAsStringAsync());
+            }
+        }
+
+        [Fact]
         public async Task ConnectionClose_IsNotReusable()
         {
             const string raw = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nAB";

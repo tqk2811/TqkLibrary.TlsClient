@@ -23,13 +23,6 @@ Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, v
 - **Vì sao**: Cloudflare và nhiều CDN gửi 103 Early Hints cho client giống trình duyệt, nên đây là đường chạy thường. Sửa: gặp `:status`/status line 1xx (trừ 101) thì bỏ qua và chờ khối header tiếp theo.
 - **Ngày ghi**: 2026-11-30
 
-### [Cao] Response của request HEAD bị đọc body theo Content-Length nên treo
-
-- **Vấn đề**: HTTP/1.1 chỉ coi 204/304/1xx là không có body; response của `HEAD` có `Content-Length: N` (đúng chuẩn) thì `Http1ContentStream` chờ đọc N byte không bao giờ tới, `ReadAsStringAsync`/`LoadIntoBufferAsync` treo tới khi server đóng; nếu server gửi tiếp dữ liệu thì body lại nuốt nhầm byte của response sau.
-- **Vị trí**: `TqkLibrary.TlsClient/Http1/Http1Connection.cs:124-126`.
-- **Vì sao**: RFC 9110 §9.3.2: response HEAD không có body. Sửa: thêm `request.Method == HttpMethod.Head` vào điều kiện `noBodyStatus`.
-- **Ngày ghi**: 2026-11-30
-
 ### [Vừa] Kết nối HTTP/2 bị rò khi EnableConnectionReuse = false
 
 - **Vấn đề**: khi tắt reuse, kết nối h2 mới không được lưu vào `_h2` và chỉ bị `Dispose` khi gửi lỗi. Gửi thành công thì không ai dispose: `OnStreamConsumerDisposed` chỉ trả slot stream, không đóng kết nối, nên socket + vòng đọc nền sống tới khi server đóng.

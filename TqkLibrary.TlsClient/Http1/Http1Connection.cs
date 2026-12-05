@@ -120,10 +120,16 @@ namespace TqkLibrary.TlsClient.Http1
                 headers.Add(new KeyValuePair<string, string>(name, value));
             }
 
-            // Responses that by definition carry no body have a determinate (zero-length) end.
+            // Responses that by definition carry no body have a determinate (zero-length) end, whatever their
+            // Content-Length/Transfer-Encoding say (RFC 9110 9.3.2 / 6.4.1: HEAD responses, 1xx, 204, 304).
             int statusCode = (int)response.StatusCode;
-            bool noBodyStatus = statusCode == 204 || statusCode == 304 || (statusCode >= 100 && statusCode < 200);
-            if (noBodyStatus && !chunked && !contentLength.HasValue) contentLength = 0;
+            bool noBody = request.Method == HttpMethod.Head ||
+                          statusCode == 204 || statusCode == 304 || (statusCode >= 100 && statusCode < 200);
+            if (noBody)
+            {
+                chunked = false;
+                contentLength = 0;
+            }
 
             // Keep-alive on HTTP/1.1 unless either side asked to close and the body has a determinate end
             // (a read-until-close body forces the connection closed, so it can't be reused).
