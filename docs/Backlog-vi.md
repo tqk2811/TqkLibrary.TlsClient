@@ -37,6 +37,13 @@ Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, v
 - **Vì sao**: server chậm làm `HttpClient.Timeout` không cắt được việc đọc body. Sửa: cài `ReadAsync` thật gọi `_inner.ReadAsync(ct)` (đã có `CancellableOp`).
 - **Ngày ghi**: 2026-11-30
 
+### [Vừa] Lỗi kết nối TCP (SocketException) không được retry
+
+- **Vấn đề**: `DefaultTransportAsync` để `Socket.ConnectAsync` ném thẳng `SocketException`, mà `SocketException` không kế thừa `IOException`. `EstablishAndSendAsync` chỉ bọc `IOException` thành `ConnectionNotEstablishedException`, nên lỗi connect TCP (từ chối, timeout, DNS) không được retry kể cả với GET, và lọt ra ngoài với kiểu khác `IOException`. `TransportFactory` tuỳ biến cũng gặp như vậy nếu ném ngoại lệ không phải `IOException`.
+- **Vị trí**: `TqkLibrary.TlsClient/TlsImpersonateHandler.cs:305-318`, `TqkLibrary.TlsClient/TlsImpersonateHandler.cs:205-206`.
+- **Vì sao**: lỗi connect chưa gửi byte nào nên luôn an toàn để thử lại; hiện retry chỉ có tác dụng với lỗi handshake. Sửa: bọc `SocketException` (và lỗi của `TransportFactory`) thành `IOException`/`ConnectionNotEstablishedException`, rồi vẫn trả ngoại lệ gốc ở lần thử cuối.
+- **Ngày ghi**: 2026-12-06
+
 ### [Thấp] Giải nén dùng ReadAsStream đồng bộ
 
 - **Vấn đề**: `ApplyDecompression` gọi `response.Content.ReadAsStream()` (bản đồng bộ) trong pipeline async.
