@@ -85,10 +85,13 @@ namespace TqkLibrary.TlsClient.Tests
         {
             lock (_writeLock) _written.Write(buffer, offset, count);
         }
-        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        /// <summary>Optional hook awaited before each array-based async write (lets a test stall a write).</summary>
+        public Func<Task>? BeforeWriteAsync { get; set; }
+
+        public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
+            if (BeforeWriteAsync is { } hook) await hook().ConfigureAwait(false);
             lock (_writeLock) _written.Write(buffer, offset, count);
-            return Task.CompletedTask;
         }
         public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {

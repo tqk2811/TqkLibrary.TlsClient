@@ -105,6 +105,54 @@ namespace TqkLibrary.TlsClient.Tests
             }
         }
 
+        /// <summary>
+        /// A body chunk already debited from the send windows but abandoned while waiting for the write lock (request
+        /// cancelled) was never sent, so the connection window must be credited back or it leaks for good.
+        /// </summary>
+        [Fact]
+        public async Task CancelWhileWaitingWriteLock_RefundsConnectionSendWindow()
+        {
+            var srv = new ProgrammableDuplexStream();
+            srv.Feed(Frame(0x4, 0x0, 0, new byte[] { 0, 4, 0, 0, 0, 0 })); // INITIAL_WINDOW_SIZE 0: body waits
+            var conn = new Http2Connection(srv, Http2FingerprintConfig.Chrome());
+            using var post = new HttpRequestMessage(HttpMethod.Post, "https://example.com/p") { Content = new ByteArrayContent(new byte[100]) };
+            using var cts = new CancellationTokenSource();
+
+            Task<HttpResponseMessage> sendA = conn.SendAsync(post, cts.Token);
+            await WaitUntilAsync(() => ParseFrames(srv.WrittenSnapshot(), 24).Any(f => f.Type == 0x4 && (f.Flags & 1) != 0));
+
+            // Stall the next write (request B's HEADERS) so it holds the write lock.
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            srv.BeforeWriteAsync = () => { stalled.TrySetResult(); return gate.Task; };
+            using var get = new HttpRequestMessage(HttpMethod.Get, "https://example.com/q");
+            Task<HttpResponseMessage> sendB = conn.SendAsync(get, CancellationToken.None);
+            await stalled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            srv.Feed(Frame(0x8, 0x0, 1, new byte[] { 0, 0, 0, 100 })); // stream 1 window +100: A debits a chunk
+            await Task.Delay(300); // A is now waiting for the write lock with the chunk debited
+            cts.Cancel();
+            await Task.Delay(100);
+            srv.BeforeWriteAsync = null;
+            gate.TrySetResult();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sendA).WaitAsync(TimeSpan.FromSeconds(10));
+            var field = typeof(Http2Connection).GetField("_connSendWindow", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+            Assert.Equal(65535L, (long)field.GetValue(conn)!);
+            conn.Dispose();
+            _ = sendB.ContinueWith(t => t.Exception, TaskScheduler.Default);
+        }
+
+        private static async Task WaitUntilAsync(Func<bool> condition)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (!condition())
+            {
+                if (DateTime.UtcNow > deadline) throw new TimeoutException();
+                await Task.Delay(10);
+            }
+        }
+
         /// <summary>Out-of-range server SETTINGS (RFC 9113 6.5.2) must fault the connection, not hang a body upload.</summary>
         [Theory]
         [InlineData(5, 0u)]           // MAX_FRAME_SIZE 0: chunk size would always be 0

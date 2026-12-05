@@ -241,9 +241,24 @@ namespace TqkLibrary.TlsClient.Http2
                 }
 
                 bool last = offset + chunk >= body.Length;
-                // The request token only bounds the wait for the write lock (see WriteFrameLockedAsync).
-                await WriteFrameLockedAsync(Http2FrameType.Data,
-                    (byte)(last ? Http2FrameFlags.EndStream : Http2FrameFlags.None), st.Id, body, offset, chunk, ct).ConfigureAwait(false);
+                try
+                {
+                    await WriteFrameLockedAsync(Http2FrameType.Data,
+                        (byte)(last ? Http2FrameFlags.EndStream : Http2FrameFlags.None), st.Id, body, offset, chunk, ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // The chunk was debited but (when cancelled before/while waiting for the write lock) never sent:
+                    // credit it back so the connection window doesn't shrink for good. A failure mid-write faults the
+                    // connection anyway, so the refund is harmless there.
+                    lock (_windowLock)
+                    {
+                        _connSendWindow += chunk;
+                        st.SendWindow += chunk;
+                    }
+                    _windowWaiter.Set();
+                    throw;
+                }
                 offset += chunk;
             }
         }
