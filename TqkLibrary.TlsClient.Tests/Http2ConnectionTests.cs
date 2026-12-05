@@ -38,11 +38,12 @@ namespace TqkLibrary.TlsClient.Tests
         }
 
         /// <summary>
-        /// Cancelling one request while its HEADERS write is pending must not cancel the write itself: on a real
-        /// ImpersonatedTlsStream that aborts the transport shared by every multiplexed stream.
+        /// Cancelling one request while its HEADERS write is stuck (send buffer full) must not leave the write lock
+        /// held forever: the half-written connection is faulted, so the request returns promptly and the
+        /// connection is no longer offered to other streams.
         /// </summary>
         [Fact]
-        public async Task CancelDuringWrite_DoesNotCancelSharedTransportWrite()
+        public async Task CancelDuringStuckWrite_FaultsConnection_AndReturnsPromptly()
         {
             var srv = new GatedWriteStream();
             var conn = new Http2Connection(srv, Http2FingerprintConfig.Chrome());
@@ -51,13 +52,12 @@ namespace TqkLibrary.TlsClient.Tests
 
             Task<HttpResponseMessage> send = conn.SendAsync(req, cts.Token);
             await srv.WriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            cts.Cancel();
-            await Task.Delay(100);
-            srv.OpenGate();
+            cts.Cancel(); // the gate never opens: only faulting the connection can end the write
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send).WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.False(srv.WriteCancelled, "the request token reached the transport write");
-            Assert.True(conn.IsUsable);
+            Task done = await Task.WhenAny(send, Task.Delay(TimeSpan.FromSeconds(5)));
+            Assert.Same(send, done);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send);
+            Assert.False(conn.IsUsable);
             conn.Dispose();
         }
 

@@ -160,11 +160,7 @@ namespace TqkLibrary.TlsClient.Http2
 
                     byte[] toSend = outBuf.ToArray();
                     Trace?.Invoke($"send {toSend.Length}B preface={sentPreface} stream={st.Id}");
-                    // Write with the connection's token, not the request's: cancelling a write midway would abort
-                    // the shared transport (ImpersonatedTlsStream) or leave a half-written frame, breaking every
-                    // other stream multiplexed on this connection. The request token only bounds the lock wait.
-                    await _stream.WriteAsync(toSend, 0, toSend.Length, _lifetime.Token).ConfigureAwait(false);
-                    await _stream.FlushAsync(_lifetime.Token).ConfigureAwait(false);
+                    await WriteToTransportAsync(toSend, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -449,6 +445,8 @@ namespace TqkLibrary.TlsClient.Http2
                 _faulted = true;
                 _faultError = ex;
             }
+            // Ends any write still pending on the dead transport so the write lock is released.
+            try { _lifetime.Cancel(); } catch { /* best effort */ }
             _windowWaiter.Set();
             foreach (var st in _streams.Values)
             {
@@ -626,8 +624,8 @@ namespace TqkLibrary.TlsClient.Http2
         private Task WriteFrameLockedAsync(Http2FrameType type, byte flags, int streamId, byte[] payload, CancellationToken ct)
             => WriteFrameLockedAsync(type, flags, streamId, payload, 0, payload.Length, ct);
 
-        /// <param name="ct">Bounds only the wait for the write lock; the frame itself is written with the connection's
-        /// lifetime token so a cancelled request never aborts the shared transport or leaves a half-written frame.</param>
+        /// <param name="ct">The request's token: bounds the wait for the write lock; cancelled mid-write it faults the
+        /// connection (see <see cref="WriteToTransportAsync"/>).</param>
         private async Task WriteFrameLockedAsync(Http2FrameType type, byte flags, int streamId, byte[] payload, int offset, int length, CancellationToken ct)
         {
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
@@ -644,12 +642,39 @@ namespace TqkLibrary.TlsClient.Http2
                 frame[7] = (byte)(streamId >> 8);
                 frame[8] = (byte)streamId;
                 if (length > 0) Buffer.BlockCopy(payload, offset, frame, 9, length);
-                await _stream.WriteAsync(frame, 0, frame.Length, _lifetime.Token).ConfigureAwait(false);
-                await _stream.FlushAsync(_lifetime.Token).ConfigureAwait(false);
+                await WriteToTransportAsync(frame, ct).ConfigureAwait(false);
             }
             finally
             {
                 _writeLock.Release();
+            }
+        }
+
+        /// <summary>
+        /// Writes and flushes <paramref name="buffer"/>; the caller holds <see cref="_writeLock"/>. The transport write
+        /// uses the connection's lifetime token: the request token must not reach it, since aborting mid-frame on the
+        /// shared transport would corrupt every multiplexed stream. But a write stuck on a full send buffer would then
+        /// hold the write lock forever (stalling all streams and the reader's ACK/WINDOW_UPDATE frames), so when the
+        /// request token fires mid-write the whole connection is faulted instead: the transport is closed, the write
+        /// ends, and no half-written frame is left on a connection still in use.
+        /// </summary>
+        private async Task WriteToTransportAsync(byte[] buffer, CancellationToken requestToken)
+        {
+            CancellationTokenRegistration reg = default;
+            if (requestToken.CanBeCanceled && requestToken != _lifetime.Token)
+            {
+                requestToken.ThrowIfCancellationRequested(); // nothing written yet: no need to fault
+                reg = requestToken.Register(static s => ((Http2Connection)s!).Fault(
+                    new IOException("HTTP/2 connection closed: a request was cancelled while its frame was being written.")), this);
+            }
+            try
+            {
+                await _stream.WriteAsync(buffer, 0, buffer.Length, _lifetime.Token).ConfigureAwait(false);
+                await _stream.FlushAsync(_lifetime.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                reg.Dispose();
             }
         }
 
