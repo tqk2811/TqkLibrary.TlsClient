@@ -23,6 +23,13 @@ Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, v
 - **Vì sao**: giữ socket chết vô ích; cần chọn thời hạn (vd như `SocketsHttpHandler.PooledConnectionIdleTimeout`) và có thể là API công khai mới, nên cần user quyết.
 - **Ngày ghi**: 2026-11-30
 
+### [Thấp] Frame HTTP/2 có padding sai không bị báo lỗi
+
+- **Vấn đề**: `ExtractData`/`ExtractHeaderBlockFragment` khi `Pad Length` >= độ dài payload (hoặc cờ PRIORITY với payload < 5 byte) lặng lẽ trả mảng rỗng thay vì coi là PROTOCOL_ERROR (RFC 9113 6.1, 6.2).
+- **Vị trí**: `TqkLibrary.TlsClient/Http2/Http2Connection.cs` (`ExtractData`, `ExtractHeaderBlockFragment`).
+- **Vì sao**: dữ liệu body/header bị mất im lặng thay vì lỗi rõ; nên ném `IOException` để Fault kết nối.
+- **Ngày ghi**: 2026-12-06
+
 ### [Thấp] Thiếu test cho hủy request giữa chừng và retry
 
 - **Vấn đề**: chưa có test cho đường hủy khi native đang đọc/ghi và cho kết nối h2 khi tắt reuse (việc không gửi lại POST đã có `HandlerRetryTests`).
