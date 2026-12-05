@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Formats.Asn1;
+using System.Net;
 using System.Security.Cryptography.X509Certificates;
 
 namespace TqkLibrary.TlsClient.Native.Helpers
@@ -14,7 +15,20 @@ namespace TqkLibrary.TlsClient.Native.Helpers
         {
             if (string.IsNullOrEmpty(host)) return false;
 
-            List<string> dnsNames = GetSanDnsNames(certificate);
+            List<string> dnsNames = new();
+            List<byte[]> ipAddresses = new();
+            ReadSubjectAltNames(certificate, dnsNames, ipAddresses);
+
+            // An IP-literal host is matched against the SAN iPAddress entries (RFC 6125 / RFC 5280 4.2.1.6).
+            string bareHost = host.Length > 2 && host[0] == '[' && host[host.Length - 1] == ']' ? host.Substring(1, host.Length - 2) : host;
+            if (IPAddress.TryParse(bareHost, out IPAddress? ip))
+            {
+                byte[] hostBytes = ip.GetAddressBytes();
+                foreach (byte[] san in ipAddresses)
+                    if (san.AsSpan().SequenceEqual(hostBytes))
+                        return true;
+            }
+
             if (dnsNames.Count == 0)
             {
                 string cn = certificate.GetNameInfo(X509NameType.SimpleName, false);
@@ -27,9 +41,8 @@ namespace TqkLibrary.TlsClient.Native.Helpers
             return false;
         }
 
-        private static List<string> GetSanDnsNames(X509Certificate2 certificate)
+        private static void ReadSubjectAltNames(X509Certificate2 certificate, List<string> names, List<byte[]> ipAddresses)
         {
-            var names = new List<string>();
             foreach (X509Extension ext in certificate.Extensions)
             {
                 if (ext.Oid?.Value != SubjectAltNameOid) continue;
@@ -38,11 +51,14 @@ namespace TqkLibrary.TlsClient.Native.Helpers
                     var reader = new AsnReader(ext.RawData, AsnEncodingRules.DER);
                     AsnReader seq = reader.ReadSequence();
                     var dnsTag = new Asn1Tag(TagClass.ContextSpecific, 2); // dNSName [2] IMPLICIT IA5String
+                    var ipTag = new Asn1Tag(TagClass.ContextSpecific, 7);  // iPAddress [7] IMPLICIT OCTET STRING
                     while (seq.HasData)
                     {
                         Asn1Tag tag = seq.PeekTag();
                         if (tag.TagClass == TagClass.ContextSpecific && tag.TagValue == 2)
                             names.Add(seq.ReadCharacterString(UniversalTagNumber.IA5String, dnsTag));
+                        else if (tag.TagClass == TagClass.ContextSpecific && tag.TagValue == 7)
+                            ipAddresses.Add(seq.ReadOctetString(ipTag));
                         else
                             seq.ReadEncodedValue();
                     }
@@ -52,7 +68,6 @@ namespace TqkLibrary.TlsClient.Native.Helpers
                     // ignore a malformed SAN extension
                 }
             }
-            return names;
         }
 
         private static bool MatchesPattern(string host, string pattern)
@@ -63,7 +78,9 @@ namespace TqkLibrary.TlsClient.Native.Helpers
 
             if (pattern.StartsWith("*.", StringComparison.Ordinal))
             {
-                // A wildcard matches exactly one left-most label.
+                // A wildcard matches exactly one left-most label, and only under a name of at least two labels
+                // (so a misissued "*.com" / "*" can't match every host of a TLD).
+                if (pattern.IndexOf('.', 2) < 0) return false;
                 int dot = host.IndexOf('.');
                 if (dot <= 0) return false;
                 return string.Equals(host.Substring(dot + 1), pattern.Substring(2), StringComparison.OrdinalIgnoreCase);

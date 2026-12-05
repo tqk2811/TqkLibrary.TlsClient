@@ -2,13 +2,6 @@
 
 Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, vị trí, vì sao nên làm, ngày ghi. Xử lý xong thì xoá mục trong cùng commit.
 
-### [Vừa] Kiểm tra hostname không hỗ trợ địa chỉ IP (SAN iPAddress)
-
-- **Vấn đề**: `HostnameVerifier` chỉ đọc SAN `dNSName` (tag 2), bỏ qua `iPAddress` (tag 7). Truy cập `https://<IP>/` với chứng chỉ hợp lệ cho IP luôn báo `RemoteCertificateNameMismatch`.
-- **Vị trí**: `TqkLibrary.TlsClient/Native/Helpers/HostnameVerifier.cs:22-48`.
-- **Vì sao**: sai hành vi so với `SslStream`; người dùng bị đẩy sang `InsecureSkipVerify` để né.
-- **Ngày ghi**: 2026-11-30
-
 ### [Vừa] Hủy một request HTTP/2 giữa lúc ghi frame giết cả kết nối dùng chung
 
 - **Vấn đề**: `SendReservedAsync` truyền token của request vào `_stream.WriteAsync`/`FlushAsync` (HEADERS) và `WriteFrameLockedAsync` (DATA). Với `ImpersonatedTlsStream`, hủy token gọi `AbortTransport` (dispose transport), nên mọi stream khác đang multiplex trên cùng kết nối đều lỗi; nếu không dispose thì frame ghi dở lại làm lệch framing.
@@ -30,11 +23,11 @@ Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, v
 - **Vì sao**: crawler gọi nhiều host thì dictionary phình mãi.
 - **Ngày ghi**: 2026-11-30
 
-### [Thấp] Wildcard chứng chỉ và CN fallback lỏng hơn chuẩn
+### [Thấp] Kiểm hostname vẫn dùng CN khi chứng chỉ không có SAN dNSName
 
-- **Vấn đề**: `MatchesPattern` chấp nhận `*.com`/`*.co.uk` (không yêu cầu ít nhất 2 nhãn sau wildcard) và vẫn dùng CN khi không có SAN (RFC 6125/CA-B Forum đã bỏ, `SslStream` trên .NET mới cũng không dùng khi có SAN).
-- **Vị trí**: `TqkLibrary.TlsClient/Native/Helpers/HostnameVerifier.cs:13-20`, `TqkLibrary.TlsClient/Native/Helpers/HostnameVerifier.cs:58-72`.
-- **Vì sao**: chỉ gây hại khi CA đã cấp sai, nhưng nên siết: từ chối wildcard khi phần sau `*.` có ít hơn 2 nhãn.
+- **Vấn đề**: `HostnameVerifier.Matches` vẫn so CN khi không có SAN `dNSName` (RFC 6125/CA-B Forum đã bỏ; `SslStream` trên .NET mới cũng không dùng CN khi có SAN). Phần wildcard `*.com` đã siết (2026-12-06); `*.co.uk` vẫn khớp vì cần Public Suffix List.
+- **Vị trí**: `TqkLibrary.TlsClient/Native/Helpers/HostnameVerifier.cs` (đoạn CN fallback trong `Matches`).
+- **Vì sao**: bỏ CN fallback có thể làm hỏng kết nối tới thiết bị nội bộ dùng chứng chỉ cũ chỉ có CN, nên cần user quyết.
 - **Ngày ghi**: 2026-11-30
 
 ### [Thấp] Pool HTTP/1.1 không có idle timeout
