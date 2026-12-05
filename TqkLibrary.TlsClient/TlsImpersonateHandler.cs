@@ -8,6 +8,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using TqkLibrary.TlsClient.Http1;
@@ -124,13 +125,14 @@ namespace TqkLibrary.TlsClient
             // itself is replay-safe: both protocol paths read it with ReadAsByteArrayAsync, which buffers it.
             bool replayable = IsIdempotent(request.Method);
 
+            IOException? lastError = null;
             for (int attempt = 1; attempt <= MaxConnectAttempts; attempt++)
             {
                 // 1) Reuse a usable multiplexed HTTP/2 connection.
                 if (EnableConnectionReuse && TryRentHttp2(key, out Http2Connection? h2))
                 {
                     try { return await h2!.SendReservedAsync(request, cancellationToken).ConfigureAwait(false); }
-                    catch (IOException) when (attempt < MaxConnectAttempts && replayable && !h2!.IsUsable) { RemoveH2(key, h2!); continue; }
+                    catch (IOException ex) when (attempt < MaxConnectAttempts && replayable && !h2!.IsUsable) { lastError = ex; RemoveH2(key, h2!); continue; }
                 }
 
                 // 2) Reuse a pooled keep-alive HTTP/1.1 connection.
@@ -140,17 +142,23 @@ namespace TqkLibrary.TlsClient
                     if (rented is not null)
                     {
                         try { return await SendOverHttp1Async(rented, key, request, cancellationToken).ConfigureAwait(false); }
-                        catch (IOException) when (attempt < MaxConnectAttempts && replayable) { rented.Dispose(); continue; }
+                        catch (IOException ex) when (attempt < MaxConnectAttempts && replayable) { lastError = ex; rented.Dispose(); continue; }
                         catch { rented.Dispose(); throw; }
                     }
                 }
 
                 // 3) Establish a fresh connection (serialized per host so a burst doesn't open N connections).
                 try { return await EstablishAndSendAsync(host, port, key, request, cancellationToken).ConfigureAwait(false); }
-                catch (IOException ex) when (attempt < MaxConnectAttempts && (replayable || ex is ConnectionNotEstablishedException)) { /* retry */ }
+                catch (IOException ex) when (attempt < MaxConnectAttempts && (replayable || ex is ConnectionNotEstablishedException)) { lastError = ex; }
+                catch (ConnectionNotEstablishedException ex)
+                {
+                    // The private retry marker must not escape: surface the original connect/handshake error.
+                    ExceptionDispatchInfo.Capture(ex.InnerException!).Throw();
+                }
             }
 
-            throw new IOException($"Could not complete the request to {key} after {MaxConnectAttempts} attempts.");
+            throw new IOException($"Could not complete the request to {key} after {MaxConnectAttempts} attempts.",
+                lastError is ConnectionNotEstablishedException { InnerException: { } inner } ? inner : lastError);
         }
 
         private static bool IsIdempotent(HttpMethod method) =>

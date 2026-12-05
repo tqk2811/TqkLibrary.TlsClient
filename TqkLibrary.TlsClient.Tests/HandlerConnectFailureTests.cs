@@ -35,6 +35,22 @@ namespace TqkLibrary.TlsClient.Tests
             Assert.All(transports, w => Assert.False(w.IsAlive, "transport still rooted (bridge GCHandle leaked)"));
         }
 
+        /// <summary>The private retry marker must not escape: the caller sees the original handshake error.</summary>
+        [Fact]
+        public async Task HandshakeFailure_LastAttemptSurfacesOriginalException()
+        {
+            using var server = new GarbageServer();
+            using var handler = new TlsImpersonateHandler(Http11Profile()) { InsecureSkipVerify = true };
+            using var invoker = new HttpMessageInvoker(handler);
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"https://localhost:{server.Port}/x");
+
+            IOException ex = await Assert.ThrowsAnyAsync<IOException>(() => invoker.SendAsync(req, CancellationToken.None));
+
+            Assert.NotEqual("ConnectionNotEstablishedException", ex.GetType().Name);
+            Assert.Contains("handshake", ex.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(3, server.Connections);
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static async Task SendFailingRequestAsync(int port, List<WeakReference> transports)
         {
