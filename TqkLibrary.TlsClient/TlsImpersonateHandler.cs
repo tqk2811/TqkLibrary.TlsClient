@@ -253,9 +253,10 @@ namespace TqkLibrary.TlsClient
         private async Task<(ImpersonatedTlsStream Tls, string Alpn)> ConnectAsync(string host, int port, CancellationToken ct)
         {
             Stream transport = await TransportFactory(new DnsEndPoint(host, port), ct).ConfigureAwait(false);
+            ImpersonatedTlsStream? tls = null;
             try
             {
-                var tls = new ImpersonatedTlsStream(transport, ownsInner: true)
+                tls = new ImpersonatedTlsStream(transport, ownsInner: true)
                 {
                     CertificateValidationCallback = ServerCertificateValidationCallback,
                 };
@@ -273,6 +274,9 @@ namespace TqkLibrary.TlsClient
             }
             catch
             {
+                // Disposing the TLS stream closes the native connection (TlsNew entry) and frees the bridge
+                // GCHandle; if a cancelled handshake is still running natively, that release is deferred to it.
+                tls?.Dispose();
                 transport.Dispose();
                 throw;
             }
