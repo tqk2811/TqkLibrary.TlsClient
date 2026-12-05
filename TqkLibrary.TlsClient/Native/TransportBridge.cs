@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace TqkLibrary.TlsClient.Native
 {
@@ -31,11 +32,16 @@ namespace TqkLibrary.TlsClient.Native
         public static delegate* unmanaged[Cdecl]<void*, byte*, int, int> WritePtr => &WriteCb;
         public static delegate* unmanaged[Cdecl]<void*, void> ClosePtr => &CloseCb;
 
+        /// <summary>Test hook: callbacks that arrived with a context whose handle no longer resolves to a bridge.</summary>
+        internal static int DeadContextCallbacks;
+
         private static TransportBridge? FromCtx(void* ctx)
         {
             if (ctx == null) return null;
             var h = GCHandle.FromIntPtr((IntPtr)ctx);
-            return h.IsAllocated ? h.Target as TransportBridge : null;
+            var self = h.IsAllocated ? h.Target as TransportBridge : null;
+            if (self is null) Interlocked.Increment(ref DeadContextCallbacks);
+            return self;
         }
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]

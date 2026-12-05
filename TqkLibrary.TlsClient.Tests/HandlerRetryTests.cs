@@ -3,7 +3,6 @@ using System.Net.Http;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using TqkLibrary.TlsClient.Profiles;
@@ -41,7 +40,7 @@ namespace TqkLibrary.TlsClient.Tests
         private sealed class DroppingTlsServer : IDisposable
         {
             private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
-            private readonly X509Certificate2 _cert = CreateCert();
+            private readonly X509Certificate2 _cert = TestCertificates.CreateLocalhost();
             private readonly CancellationTokenSource _cts = new();
             private int _requests;
 
@@ -91,14 +90,6 @@ namespace TqkLibrary.TlsClient.Tests
                     }
                     catch { /* client went away */ }
                 }
-            }
-
-            private static X509Certificate2 CreateCert()
-            {
-                using var rsa = RSA.Create(2048);
-                var req = new CertificateRequest("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-                using X509Certificate2 cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
-                return new X509Certificate2(cert.Export(X509ContentType.Pfx));
             }
 
             public void Dispose()

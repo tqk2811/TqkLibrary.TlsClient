@@ -2,13 +2,6 @@
 
 Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, vị trí, vì sao nên làm, ngày ghi. Xử lý xong thì xoá mục trong cùng commit.
 
-### [Cao] Dispose stream TLS trong khi thread khác đang ở trong lệnh native (use-after-free GCHandle)
-
-- **Vấn đề**: `ImpersonatedTlsStream.Dispose` gọi `TlsClose` rồi `_bridge.Dispose()` (giải phóng `GCHandle`) mà không chờ lệnh `TlsRead`/`TlsWrite` đang chạy trên thread khác. HTTP/2 luôn có vòng đọc chạy song song; `Http2Connection.Fault`/`Dispose` gọi `_stream.Dispose()` trong khi vòng đọc (hoặc lượt ghi frame) còn kẹt trong native. Hủy request cũng vậy: `CancellableOp` trả `OperationCanceledException` ngay khi token hủy, lệnh native vẫn còn chạy, người gọi dispose stream tiếp. Callback `ReadCb`/`WriteCb` gọi `GCHandle.FromIntPtr` trên handle đã free là hành vi không xác định (có thể crash process).
-- **Vị trí**: `TqkLibrary.TlsClient/Native/ImpersonatedTlsStream.cs:235-255`, `TqkLibrary.TlsClient/Native/TransportBridge.cs:34-39`, `TqkLibrary.TlsClient/Native/TransportBridge.cs:88-91`, `TqkLibrary.TlsClient/Native/Helpers/CancellableOp.cs:19-30`, `TqkLibrary.TlsClient/Http2/Http2Connection.cs:414`, `TqkLibrary.TlsClient/Http2/Http2Connection.cs:681`.
-- **Vì sao**: crash native/hỏng bộ nhớ khi mạng lỗi hoặc request bị hủy, là đường chạy thường gặp. Cần đếm số lệnh native đang chạy (hoặc khoá) và chỉ `TlsClose`/free `GCHandle` khi không còn lệnh nào.
-- **Ngày ghi**: 2026-11-30
-
 ### [Vừa] Kết nối HTTP/2 bị rò khi EnableConnectionReuse = false
 
 - **Vấn đề**: khi tắt reuse, kết nối h2 mới không được lưu vào `_h2` và chỉ bị `Dispose` khi gửi lỗi. Gửi thành công thì không ai dispose: `OnStreamConsumerDisposed` chỉ trả slot stream, không đóng kết nối, nên socket + vòng đọc nền sống tới khi server đóng.

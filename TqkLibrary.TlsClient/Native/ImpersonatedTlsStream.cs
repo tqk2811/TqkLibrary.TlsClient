@@ -36,6 +36,15 @@ namespace TqkLibrary.TlsClient.Native
         private bool _authenticated;
         private string _alpn = string.Empty;
 
+        // Native calls in flight (handshake/read/write, possibly on several threads: an HTTP/2 read loop runs
+        // beside frame writes). Dispose must not TlsClose/free the bridge GCHandle while one is still inside
+        // native code, or its transport callbacks would dereference a freed handle; the last call to leave
+        // performs the deferred release instead.
+        private readonly object _opLock = new();
+        private int _activeOps;
+        private bool _disposed;
+        private bool _released;
+
         /// <param name="inner">Raw, unencrypted transport stream (e.g. <c>TcpClient.GetStream()</c> or <c>IConnectSource.GetStreamAsync()</c>).</param>
         /// <param name="ownsInner">If true, disposing this stream disposes <paramref name="inner"/>.</param>
         public ImpersonatedTlsStream(Stream inner, bool ownsInner = false)
@@ -76,6 +85,13 @@ namespace TqkLibrary.TlsClient.Native
             if (options is null) throw new ArgumentNullException(nameof(options));
             if (_authenticated) throw new InvalidOperationException("Already authenticated.");
 
+            EnterNative();
+            try { Handshake(options); }
+            finally { ExitNative(); }
+        }
+
+        private void Handshake(TlsCodecOptions options)
+        {
             _bridge = new TransportBridge(_inner, _ownsInner);
 
             string json = JsonSerializer.Serialize(options, JsonOpts);
@@ -181,12 +197,17 @@ namespace TqkLibrary.TlsClient.Native
         {
             EnsureAuth();
             if (buffer.IsEmpty) return 0;
-            fixed (byte* p = buffer)
+            EnterNative();
+            try
             {
-                int n = NativeMethods.TlsRead(_id, p, buffer.Length);
-                if (n < 0) throw new IOException("Native TlsRead failed.");
-                return n; // 0 == EOF
+                fixed (byte* p = buffer)
+                {
+                    int n = NativeMethods.TlsRead(_id, p, buffer.Length);
+                    if (n < 0) throw new IOException("Native TlsRead failed.");
+                    return n; // 0 == EOF
+                }
             }
+            finally { ExitNative(); }
         }
 
         public override void Write(byte[] buffer, int offset, int count)
@@ -196,16 +217,42 @@ namespace TqkLibrary.TlsClient.Native
         {
             EnsureAuth();
             if (buffer.IsEmpty) return;
-            fixed (byte* p = buffer)
+            EnterNative();
+            try
             {
-                int total = 0;
-                while (total < buffer.Length)
+                fixed (byte* p = buffer)
                 {
-                    int n = NativeMethods.TlsWrite(_id, p + total, buffer.Length - total);
-                    if (n <= 0) throw new IOException("Native TlsWrite failed.");
-                    total += n;
+                    int total = 0;
+                    while (total < buffer.Length)
+                    {
+                        int n = NativeMethods.TlsWrite(_id, p + total, buffer.Length - total);
+                        if (n <= 0) throw new IOException("Native TlsWrite failed.");
+                        total += n;
+                    }
                 }
             }
+            finally { ExitNative(); }
+        }
+
+        private void EnterNative()
+        {
+            lock (_opLock)
+            {
+                if (_disposed) throw new ObjectDisposedException(nameof(ImpersonatedTlsStream));
+                _activeOps++;
+            }
+        }
+
+        private void ExitNative()
+        {
+            bool release;
+            lock (_opLock)
+            {
+                _activeOps--;
+                release = _disposed && _activeOps == 0 && !_released;
+                if (release) _released = true;
+            }
+            if (release) ReleaseNative();
         }
 
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
@@ -234,6 +281,29 @@ namespace TqkLibrary.TlsClient.Native
 
         protected override void Dispose(bool disposing)
         {
+            bool releaseNow;
+            lock (_opLock)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                releaseNow = _activeOps == 0;
+                if (releaseNow) _released = true;
+            }
+            if (releaseNow)
+            {
+                ReleaseNative();
+            }
+            else
+            {
+                // A native call is still running on another thread: abort the transport so it unwinds; the
+                // last one to leave (ExitNative) then closes the native connection and frees the bridge.
+                AbortTransport();
+            }
+            base.Dispose(disposing);
+        }
+
+        private void ReleaseNative()
+        {
             if (_id > 0)
             {
                 NativeMethods.TlsClose(_id); // closes the native conn; CloseCb disposes inner if owned
@@ -251,7 +321,6 @@ namespace TqkLibrary.TlsClient.Native
                 foreach (X509Certificate2 c in PeerCertificates) c.Dispose();
                 PeerCertificates = null;
             }
-            base.Dispose(disposing);
         }
     }
 }
