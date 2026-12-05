@@ -70,6 +70,32 @@ namespace TqkLibrary.TlsClient.Tests
         }
 
         [Fact]
+        public async Task EarlyHints103_IsSkipped_AndFinalResponseReturned()
+        {
+            const string raw =
+                "HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n" +
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-Final: 1\r\n\r\nAB" +
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nCD";
+            var dup = new DuplexTestStream(Encoding.ASCII.GetBytes(raw));
+            var conn = new Http1Connection(dup, new FlagDisposable());
+
+            conn.OnResponseDrained = _ => { };
+            using (var req1 = new HttpRequestMessage(HttpMethod.Get, "https://example.com/1"))
+            using (var resp1 = await conn.SendAsync(req1, CancellationToken.None))
+            {
+                Assert.Equal(System.Net.HttpStatusCode.OK, resp1.StatusCode);
+                Assert.True(resp1.Headers.Contains("X-Final"));
+                Assert.False(resp1.Headers.Contains("Link"));
+                Assert.Equal("AB", await resp1.Content.ReadAsStringAsync());
+            }
+            using (var req2 = new HttpRequestMessage(HttpMethod.Get, "https://example.com/2"))
+            using (var resp2 = await conn.SendAsync(req2, CancellationToken.None))
+            {
+                Assert.Equal("CD", await resp2.Content.ReadAsStringAsync());
+            }
+        }
+
+        [Fact]
         public async Task ConnectionClose_IsNotReusable()
         {
             const string raw = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nAB";

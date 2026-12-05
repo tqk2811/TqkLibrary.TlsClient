@@ -16,13 +16,6 @@ Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, v
 - **Vì sao**: có thể tạo đơn/thanh toán trùng phía server, hoặc gửi body sai. Chỉ nên thử lại khi chắc request chưa được gửi (vd kết nối pool cũ chết trước khi ghi xong header) hoặc method idempotent và content buffer được.
 - **Ngày ghi**: 2026-11-30
 
-### [Cao] Response 1xx (103 Early Hints) bị coi là response cuối
-
-- **Vấn đề**: HTTP/2 `FinishHeaderBlock` lấy khối HEADERS đầu tiên làm response (`TrySetResult`), khối HEADERS thật sau đó (status 200...) bị bỏ qua, nên người gọi nhận status 103 với header sai mà body của response thật. HTTP/1.1 cũng vậy: `ReadResponseAsync` đọc một status line duy nhất; với 1xx thì đặt Content-Length = 0 rồi trả về, phần response thật còn lại trên socket và bị đem làm "seed" cho request kế tiếp trên kết nối keep-alive (lệch response giữa các request).
-- **Vị trí**: `TqkLibrary.TlsClient/Http2/Http2Connection.cs:348-357`, `TqkLibrary.TlsClient/Http1/Http1Connection.cs:91-125`.
-- **Vì sao**: Cloudflare và nhiều CDN gửi 103 Early Hints cho client giống trình duyệt, nên đây là đường chạy thường. Sửa: gặp `:status`/status line 1xx (trừ 101) thì bỏ qua và chờ khối header tiếp theo.
-- **Ngày ghi**: 2026-11-30
-
 ### [Vừa] Kết nối HTTP/2 bị rò khi EnableConnectionReuse = false
 
 - **Vấn đề**: khi tắt reuse, kết nối h2 mới không được lưu vào `_h2` và chỉ bị `Dispose` khi gửi lỗi. Gửi thành công thì không ai dispose: `OnStreamConsumerDisposed` chỉ trả slot stream, không đóng kết nối, nên socket + vòng đọc nền sống tới khi server đóng.

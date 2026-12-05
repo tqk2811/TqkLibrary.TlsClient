@@ -351,6 +351,9 @@ namespace TqkLibrary.TlsClient.Http2
             List<KeyValuePair<string, string>> headers = _hpack.Decode(_hdrBuf.ToArray());
             if (_streams.TryGetValue(_hdrStreamId, out var st))
             {
+                // Interim 1xx responses (e.g. 103 Early Hints) precede the final response: skip them and wait
+                // for the next header block (RFC 9113 8.1). 101 is not allowed in HTTP/2, so it is not special.
+                if (!st.Headers.Task.IsCompleted && !_hdrEndStream && IsInformationalStatus(headers)) return;
                 st.Headers.TrySetResult(headers);
                 if (_hdrEndStream) st.Data.Writer.TryComplete();
             }
@@ -666,6 +669,16 @@ namespace TqkLibrary.TlsClient.Http2
         {
             (byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value,
         };
+
+        private static bool IsInformationalStatus(List<KeyValuePair<string, string>> headers)
+        {
+            foreach (var kv in headers)
+            {
+                if (kv.Key != ":status") continue;
+                return kv.Value.Length == 3 && kv.Value[0] == '1';
+            }
+            return false;
+        }
 
         private static uint BeUInt32At(byte[] b, int o)
             => ((uint)b[o] << 24) | ((uint)b[o + 1] << 16) | ((uint)b[o + 2] << 8) | b[o + 3];

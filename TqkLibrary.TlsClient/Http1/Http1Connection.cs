@@ -90,34 +90,51 @@ namespace TqkLibrary.TlsClient.Http1
 
         private async Task<HttpResponseMessage> ReadResponseAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            string statusLine = await ReadLineAsync(ct).ConfigureAwait(false);
-            var response = new HttpResponseMessage { Version = HttpVersion.Version11, RequestMessage = request };
-            ParseStatusLine(statusLine, response);
+            HttpResponseMessage response;
+            List<KeyValuePair<string, string>> headers;
+            bool chunked;
+            bool responseClose;
+            long? contentLength;
 
-            var headers = new List<KeyValuePair<string, string>>();
-            bool chunked = false;
-            bool responseClose = false;
-            long? contentLength = null;
-
+            // Interim 1xx responses (e.g. 103 Early Hints) precede the final one on the same connection: skip
+            // them (status line + header block, no body) and read on. 101 is final (protocol switch).
             while (true)
             {
-                string line = await ReadLineAsync(ct).ConfigureAwait(false);
-                if (line.Length == 0) break;
-                int colon = line.IndexOf(':');
-                if (colon <= 0) continue;
-                string name = line.Substring(0, colon).Trim();
-                string value = line.Substring(colon + 1).Trim();
+                string statusLine = await ReadLineAsync(ct).ConfigureAwait(false);
+                response = new HttpResponseMessage { Version = HttpVersion.Version11, RequestMessage = request };
+                ParseStatusLine(statusLine, response);
+                headers = new List<KeyValuePair<string, string>>();
+                chunked = false;
+                responseClose = false;
+                contentLength = null;
+                while (true)
+                {
+                    string line = await ReadLineAsync(ct).ConfigureAwait(false);
+                    if (line.Length == 0) break;
+                    int colon = line.IndexOf(':');
+                    if (colon <= 0) continue;
+                    string name = line.Substring(0, colon).Trim();
+                    string value = line.Substring(colon + 1).Trim();
 
-                if (string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase) && long.TryParse(value, out long cl))
-                    contentLength = cl;
-                else if (string.Equals(name, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase) &&
-                         value.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0)
-                    chunked = true;
-                else if (string.Equals(name, "Connection", StringComparison.OrdinalIgnoreCase) &&
-                         value.IndexOf("close", StringComparison.OrdinalIgnoreCase) >= 0)
-                    responseClose = true;
+                    if (string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase) && long.TryParse(value, out long cl))
+                        contentLength = cl;
+                    else if (string.Equals(name, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase) &&
+                             value.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0)
+                        chunked = true;
+                    else if (string.Equals(name, "Connection", StringComparison.OrdinalIgnoreCase) &&
+                             value.IndexOf("close", StringComparison.OrdinalIgnoreCase) >= 0)
+                        responseClose = true;
 
-                headers.Add(new KeyValuePair<string, string>(name, value));
+                    headers.Add(new KeyValuePair<string, string>(name, value));
+                }
+
+                int code = (int)response.StatusCode;
+                if (code >= 100 && code < 200 && code != 101)
+                {
+                    response.Dispose();
+                    continue;
+                }
+                break;
             }
 
             // Responses that by definition carry no body have a determinate (zero-length) end, whatever their

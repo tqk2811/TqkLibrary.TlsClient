@@ -76,6 +76,25 @@ namespace TqkLibrary.TlsClient.Tests
             Assert.Equal("/p", decoded[3].Value);
         }
 
+        [Fact]
+        public async Task EarlyHints103_IsSkipped_AndFinalHeadersReturned()
+        {
+            using var ms = new MemoryStream();
+            void W(byte[] b) => ms.Write(b, 0, b.Length);
+            W(Frame(0x4, 0x0, 0, Array.Empty<byte>()));
+            // :status 103 as a literal without indexing, indexed name (static index 8).
+            W(Frame(0x1, 0x4, 1, new byte[] { 0x08, 0x03, (byte)'1', (byte)'0', (byte)'3' }));
+            W(Frame(0x1, 0x4, 1, new byte[] { 0x88 }));                       // :status 200
+            W(Frame(0x0, 0x1, 1, Encoding.ASCII.GetBytes("hi")));
+            var conn = new Http2Connection(new DuplexTestStream(ms.ToArray()), Http2FingerprintConfig.Chrome());
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://example.com/p");
+
+            using var res = await conn.SendAsync(req, CancellationToken.None);
+
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            Assert.Equal("hi", await res.Content.ReadAsStringAsync());
+        }
+
         private static List<(byte Type, byte Flags, int StreamId, byte[] Payload)> ParseFrames(byte[] buffer, int offset)
         {
             var frames = new List<(byte, byte, int, byte[])>();
