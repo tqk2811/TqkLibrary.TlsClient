@@ -118,13 +118,19 @@ namespace TqkLibrary.TlsClient
             int port = uri.Port;
             string key = host + ":" + port;
 
+            // A request that may already have reached the server is only replayed when its method is idempotent
+            // (RFC 9110 9.2.2): replaying a POST/PATCH could duplicate an order or a payment. A failure while
+            // establishing a new connection (ConnectionNotEstablishedException) is always safe to retry. The body
+            // itself is replay-safe: both protocol paths read it with ReadAsByteArrayAsync, which buffers it.
+            bool replayable = IsIdempotent(request.Method);
+
             for (int attempt = 1; attempt <= MaxConnectAttempts; attempt++)
             {
                 // 1) Reuse a usable multiplexed HTTP/2 connection.
                 if (EnableConnectionReuse && TryRentHttp2(key, out Http2Connection? h2))
                 {
                     try { return await h2!.SendReservedAsync(request, cancellationToken).ConfigureAwait(false); }
-                    catch (IOException) when (attempt < MaxConnectAttempts && !h2!.IsUsable) { RemoveH2(key, h2!); continue; }
+                    catch (IOException) when (attempt < MaxConnectAttempts && replayable && !h2!.IsUsable) { RemoveH2(key, h2!); continue; }
                 }
 
                 // 2) Reuse a pooled keep-alive HTTP/1.1 connection.
@@ -134,17 +140,27 @@ namespace TqkLibrary.TlsClient
                     if (rented is not null)
                     {
                         try { return await SendOverHttp1Async(rented, key, request, cancellationToken).ConfigureAwait(false); }
-                        catch (IOException) when (attempt < MaxConnectAttempts) { rented.Dispose(); continue; }
+                        catch (IOException) when (attempt < MaxConnectAttempts && replayable) { rented.Dispose(); continue; }
                         catch { rented.Dispose(); throw; }
                     }
                 }
 
                 // 3) Establish a fresh connection (serialized per host so a burst doesn't open N connections).
                 try { return await EstablishAndSendAsync(host, port, key, request, cancellationToken).ConfigureAwait(false); }
-                catch (IOException) when (attempt < MaxConnectAttempts) { /* retry */ }
+                catch (IOException ex) when (attempt < MaxConnectAttempts && (replayable || ex is ConnectionNotEstablishedException)) { /* retry */ }
             }
 
             throw new IOException($"Could not complete the request to {key} after {MaxConnectAttempts} attempts.");
+        }
+
+        private static bool IsIdempotent(HttpMethod method) =>
+            method == HttpMethod.Get || method == HttpMethod.Head || method == HttpMethod.Options ||
+            method == HttpMethod.Trace || method == HttpMethod.Put || method == HttpMethod.Delete;
+
+        /// <summary>The TCP/TLS connection could not be established, so no request byte was sent.</summary>
+        private sealed class ConnectionNotEstablishedException : IOException
+        {
+            public ConnectionNotEstablishedException(IOException inner) : base(inner.Message, inner) { }
         }
 
         private async Task<HttpResponseMessage> EstablishAndSendAsync(string host, int port, string key, HttpRequestMessage request, CancellationToken ct)
@@ -164,7 +180,10 @@ namespace TqkLibrary.TlsClient
                 }
                 else
                 {
-                    (ImpersonatedTlsStream tls, string alpn) = await ConnectAsync(host, port, ct).ConfigureAwait(false);
+                    ImpersonatedTlsStream tls;
+                    string alpn;
+                    try { (tls, alpn) = await ConnectAsync(host, port, ct).ConfigureAwait(false); }
+                    catch (IOException ex) { throw new ConnectionNotEstablishedException(ex); }
                     if (string.Equals(alpn, "h2", StringComparison.Ordinal))
                     {
                         h2 = new Http2Connection(tls, Profile.Http2);

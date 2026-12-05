@@ -9,13 +9,6 @@ Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, v
 - **Vì sao**: crash native/hỏng bộ nhớ khi mạng lỗi hoặc request bị hủy, là đường chạy thường gặp. Cần đếm số lệnh native đang chạy (hoặc khoá) và chỉ `TlsClose`/free `GCHandle` khi không còn lệnh nào.
 - **Ngày ghi**: 2026-11-30
 
-### [Cao] Tự gửi lại request không idempotent và body đã bị đọc khi gặp IOException
-
-- **Vấn đề**: `SendCoreAsync` thử lại tối đa 3 lần với mọi `IOException`, không xét method (POST/PATCH...) và không xét request đã tới server hay chưa. Lượt HTTP/2 chỉ cần kết nối hết dùng được là thử lại; lượt kết nối mới (bước 3) thử lại cả khi lỗi xảy ra sau khi đã gửi xong. `HttpContent` dạng stream đã bị đọc ở lần đầu nên lần gửi lại có thể mang body rỗng/cụt.
-- **Vị trí**: `TqkLibrary.TlsClient/TlsImpersonateHandler.cs:121-147`.
-- **Vì sao**: có thể tạo đơn/thanh toán trùng phía server, hoặc gửi body sai. Chỉ nên thử lại khi chắc request chưa được gửi (vd kết nối pool cũ chết trước khi ghi xong header) hoặc method idempotent và content buffer được.
-- **Ngày ghi**: 2026-11-30
-
 ### [Vừa] Kết nối HTTP/2 bị rò khi EnableConnectionReuse = false
 
 - **Vấn đề**: khi tắt reuse, kết nối h2 mới không được lưu vào `_h2` và chỉ bị `Dispose` khi gửi lỗi. Gửi thành công thì không ai dispose: `OnStreamConsumerDisposed` chỉ trả slot stream, không đóng kết nối, nên socket + vòng đọc nền sống tới khi server đóng.
@@ -95,7 +88,7 @@ Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, v
 
 ### [Thấp] Thiếu test cho hủy request giữa chừng và retry
 
-- **Vấn đề**: chưa có test cho đường hủy khi native đang đọc/ghi, cho việc không gửi lại POST, và cho kết nối h2 khi tắt reuse.
+- **Vấn đề**: chưa có test cho đường hủy khi native đang đọc/ghi và cho kết nối h2 khi tắt reuse (việc không gửi lại POST đã có `HandlerRetryTests`).
 - **Vị trí**: `TqkLibrary.TlsClient.Tests/`.
 - **Vì sao**: các lỗi ở trên đều nằm ở đường này.
 - **Ngày ghi**: 2026-11-30
