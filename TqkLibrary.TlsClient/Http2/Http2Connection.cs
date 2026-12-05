@@ -72,7 +72,7 @@ namespace TqkLibrary.TlsClient.Http2
             _stream = stream ?? throw new ArgumentNullException(nameof(stream));
             _config = config ?? throw new ArgumentNullException(nameof(config));
 
-            int headerTableSize = 65536;
+            int headerTableSize = 4096; // RFC 9113 6.5.2 default when the profile doesn't advertise one
             foreach (var s in config.Settings)
                 if (s.Id == (ushort)Http2SettingId.HeaderTableSize)
                     headerTableSize = (int)s.Value;

@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using TqkLibrary.TlsClient.Http2;
+using TqkLibrary.TlsClient.Http2.Enums;
 using TqkLibrary.TlsClient.Http2.Hpack;
 using TqkLibrary.TlsClient.Http2.Models;
 using Xunit;
@@ -103,6 +104,28 @@ namespace TqkLibrary.TlsClient.Tests
                 _closed.TrySetResult();
                 base.Dispose(disposing);
             }
+        }
+
+        /// <summary>
+        /// A profile that doesn't advertise SETTINGS_HEADER_TABLE_SIZE leaves the protocol default 4096 (RFC 9113
+        /// 6.5.2), so a server HPACK table size update above it is a decoding error.
+        /// </summary>
+        [Fact]
+        public async Task NoHeaderTableSizeSetting_UsesProtocolDefault4096()
+        {
+            var srv = new ProgrammableDuplexStream();
+            srv.Feed(Frame(0x4, 0x0, 0, Array.Empty<byte>()));
+            srv.Feed(Frame(0x1, 0x5, 1, new byte[] { 0x3f, 0xe2, 0x1f, 0x88 })); // size update 4097, :status 200
+            var config = new Http2FingerprintConfig
+            {
+                Settings = new List<Http2Setting> { new(Http2SettingId.EnablePush, 0) },
+            };
+            var conn = new Http2Connection(srv, config);
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://example.com/p");
+
+            Exception? ex = await Record.ExceptionAsync(() => conn.SendAsync(req, CancellationToken.None)).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.IsAssignableFrom<IOException>(ex);
+            conn.Dispose();
         }
 
         /// <summary>
