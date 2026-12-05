@@ -46,7 +46,14 @@ namespace TqkLibrary.TlsClient.Native
         private bool _released;
 
         /// <param name="inner">Raw, unencrypted transport stream (e.g. <c>TcpClient.GetStream()</c> or <c>IConnectSource.GetStreamAsync()</c>).</param>
-        /// <param name="ownsInner">If true, disposing this stream disposes <paramref name="inner"/>.</param>
+        /// <param name="ownsInner">
+        /// If true, disposing this stream disposes <paramref name="inner"/>. Even when false, <paramref name="inner"/>
+        /// IS disposed when an async operation is cancelled or this stream is disposed while a native
+        /// handshake/read/write is still running: the native call cannot be interrupted, so disposing the
+        /// transport is the only way to make its blocked Read/Write fault and return. A custom
+        /// <paramref name="inner"/> whose Dispose does not unblock a pending Read/Write keeps the native call from
+        /// returning, and the native connection and its bridge GCHandle then leak.
+        /// </param>
         public ImpersonatedTlsStream(Stream inner, bool ownsInner = false)
         {
             _inner = inner ?? throw new ArgumentNullException(nameof(inner));
@@ -279,6 +286,12 @@ namespace TqkLibrary.TlsClient.Native
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
 
+        /// <summary>
+        /// Closes the native TLS connection. If a native call is still running on another thread, the inner
+        /// stream is disposed (even when not owned, see the constructor) to unblock it, and the native release is
+        /// deferred until that call returns; an inner stream whose Dispose does not unblock it leaks the native
+        /// connection.
+        /// </summary>
         protected override void Dispose(bool disposing)
         {
             bool releaseNow;
