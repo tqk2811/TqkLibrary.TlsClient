@@ -106,6 +106,25 @@ namespace TqkLibrary.TlsClient.Tests
         }
 
         /// <summary>
+        /// Disposing the connection while a request's write is pending (request token not cancelled) must surface as
+        /// an IOException: an OperationCanceledException would make HttpClient/retry treat it as a timeout.
+        /// </summary>
+        [Fact]
+        public async Task DisposeDuringWrite_WithoutRequestCancel_ThrowsIOException()
+        {
+            var srv = new GatedWriteStream();
+            var conn = new Http2Connection(srv, Http2FingerprintConfig.Chrome());
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://example.com/p");
+
+            Task<HttpResponseMessage> send = conn.SendAsync(req, CancellationToken.None);
+            await srv.WriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            conn.Dispose();
+
+            Exception? ex = await Record.ExceptionAsync(() => send).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.IsAssignableFrom<IOException>(ex);
+        }
+
+        /// <summary>
         /// A body chunk already debited from the send windows but abandoned while waiting for the write lock (request
         /// cancelled) was never sent, so the connection window must be credited back or it leaks for good.
         /// </summary>

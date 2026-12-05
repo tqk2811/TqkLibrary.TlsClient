@@ -170,6 +170,11 @@ namespace TqkLibrary.TlsClient.Http2
                 if (hasBody)
                 {
                     try { await SendBodyAsync(st, body!, cancellationToken).ConfigureAwait(false); }
+                    catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        // Not the request's cancellation (the connection was disposed/faulted): a closed connection.
+                        throw new IOException("HTTP/2 connection closed while sending the request body.", _faultError ?? ex);
+                    }
                     catch (OperationCanceledException)
                     {
                         // HEADERS opened the stream without END_STREAM: tell the server we're abandoning it.
@@ -686,6 +691,14 @@ namespace TqkLibrary.TlsClient.Http2
             {
                 await _stream.WriteAsync(buffer, 0, buffer.Length, _lifetime.Token).ConfigureAwait(false);
                 await _stream.FlushAsync(_lifetime.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException ex)
+            {
+                // Report the request's own cancellation as such; anything else (Dispose/Fault cancelled the lifetime
+                // token) is a closed connection, not a timeout, so retry paths and HttpClient see an IOException.
+                if (requestToken != _lifetime.Token && requestToken.IsCancellationRequested)
+                    throw new OperationCanceledException(ex.Message, ex, requestToken);
+                throw new IOException("HTTP/2 connection closed while writing a frame.", _faultError ?? ex);
             }
             finally
             {
