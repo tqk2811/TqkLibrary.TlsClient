@@ -66,30 +66,42 @@ namespace TqkLibrary.TlsClient.Http1
             }
         }
 
-        private int ReadRaw(byte[] buffer, int offset, int count)
+        // One implementation for both paths: with async=false every await completes synchronously (no Task.Run
+        // and no thread blocked behind a cancellation token that can't interrupt it); with async=true the inner
+        // stream's ReadAsync gets the caller's token, so a cancel/timeout interrupts a pending body read.
+        private async ValueTask<int> ReadRawAsync(Memory<byte> buffer, bool async, CancellationToken ct)
         {
-            if (count <= 0) return 0;
+            if (buffer.Length == 0) return 0;
             if (_prefix != null)
             {
-                int n = Math.Min(count, _prefix.Length - _prefixPos);
-                Array.Copy(_prefix, _prefixPos, buffer, offset, n);
+                int n = Math.Min(buffer.Length, _prefix.Length - _prefixPos);
+                _prefix.AsSpan(_prefixPos, n).CopyTo(buffer.Span);
                 _prefixPos += n;
                 if (_prefixPos >= _prefix.Length) _prefix = null;
                 return n;
             }
-            return _inner.Read(buffer, offset, count);
+            return async
+                ? await _inner.ReadAsync(buffer, ct).ConfigureAwait(false)
+                : _inner.Read(buffer.Span);
         }
 
-        private int ReadRawByte()
+        private async ValueTask<int> ReadRawByteAsync(bool async, CancellationToken ct)
         {
-            if (_prefix != null)
+            if (_prefix == null)
             {
-                byte b = _prefix[_prefixPos++];
-                if (_prefixPos >= _prefix.Length) _prefix = null;
-                return b;
+                // Read ahead a small block instead of one byte per inner read; bytes past the body end stay in
+                // _prefix and are handed to the next keep-alive response by TakeUnconsumedPrefix.
+                byte[] block = new byte[256];
+                int n = async
+                    ? await _inner.ReadAsync(block.AsMemory(), ct).ConfigureAwait(false)
+                    : _inner.Read(block, 0, block.Length);
+                if (n <= 0) return -1;
+                _prefix = n == block.Length ? block : block[..n];
+                _prefixPos = 0;
             }
-            Span<byte> one = stackalloc byte[1];
-            return _inner.Read(one) == 1 ? one[0] : -1;
+            byte b = _prefix[_prefixPos++];
+            if (_prefixPos >= _prefix.Length) _prefix = null;
+            return b;
         }
 
         public override int Read(byte[] buffer, int offset, int count)
@@ -97,76 +109,91 @@ namespace TqkLibrary.TlsClient.Http1
             if (buffer is null) throw new ArgumentNullException(nameof(buffer));
             if ((uint)offset > (uint)buffer.Length || (uint)count > (uint)(buffer.Length - offset))
                 throw new ArgumentOutOfRangeException();
-
-            if (_chunked) return ReadChunked(buffer, offset, count);
-            if (_hasLength)
-            {
-                if (_remaining <= 0) return 0;
-                int toRead = (int)Math.Min(count, _remaining);
-                int n = ReadRaw(buffer, offset, toRead);
-                if (n > 0) _remaining -= n;
-                return n;
-            }
-            return ReadRaw(buffer, offset, count); // until close
+            ValueTask<int> t = ReadCoreAsync(buffer.AsMemory(offset, count), async: false, CancellationToken.None);
+            return t.IsCompletedSuccessfully ? t.Result : t.AsTask().GetAwaiter().GetResult();
         }
 
-        private int ReadChunked(byte[] buffer, int offset, int count)
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
-            if (_chunkedDone) return 0;
+            if (buffer is null) throw new ArgumentNullException(nameof(buffer));
+            if ((uint)offset > (uint)buffer.Length || (uint)count > (uint)(buffer.Length - offset))
+                throw new ArgumentOutOfRangeException();
+            return ReadCoreAsync(buffer.AsMemory(offset, count), async: true, cancellationToken).AsTask();
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            => ReadCoreAsync(buffer, async: true, cancellationToken);
+
+        private async ValueTask<int> ReadCoreAsync(Memory<byte> buffer, bool async, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_chunked) return await ReadChunkedAsync(buffer, async, ct).ConfigureAwait(false);
+            if (_hasLength)
+            {
+                if (_remaining <= 0 || buffer.Length == 0) return 0;
+                int toRead = (int)Math.Min(buffer.Length, _remaining);
+                int n = await ReadRawAsync(buffer.Slice(0, toRead), async, ct).ConfigureAwait(false);
+                if (n <= 0) throw new IOException($"Connection closed with {_remaining} bytes of the response body (Content-Length) unread.");
+                _remaining -= n;
+                return n;
+            }
+            return await ReadRawAsync(buffer, async, ct).ConfigureAwait(false); // until close
+        }
+
+        private async ValueTask<int> ReadChunkedAsync(Memory<byte> buffer, bool async, CancellationToken ct)
+        {
+            if (_chunkedDone || buffer.Length == 0) return 0;
             while (_chunkRemaining == 0)
             {
-                if (_sawAnyChunk) ReadLineRaw();   // consume CRLF after previous chunk data
-                long size = ReadChunkSize();
+                if (_sawAnyChunk) await ReadLineRawAsync(async, ct).ConfigureAwait(false); // CRLF after previous chunk data
+                long size = ParseChunkSize(await ReadLineRawAsync(async, ct).ConfigureAwait(false));
                 _sawAnyChunk = true;
                 if (size == 0)
                 {
-                    while (ReadLineRaw().Length > 0) { /* skip trailers */ }
+                    while ((await ReadLineRawAsync(async, ct).ConfigureAwait(false)).Length > 0) { /* skip trailers */ }
                     _chunkedDone = true;
                     return 0;
                 }
                 _chunkRemaining = size;
             }
-            int toRead = (int)Math.Min(count, _chunkRemaining);
-            int read = ReadRaw(buffer, offset, toRead);
-            if (read <= 0) { _chunkedDone = true; return 0; }
+            int toRead = (int)Math.Min(buffer.Length, _chunkRemaining);
+            int read = await ReadRawAsync(buffer.Slice(0, toRead), async, ct).ConfigureAwait(false);
+            // EOF inside a chunk is a truncated body: report it (and never mark the body drained/reusable).
+            if (read <= 0) throw new IOException("Connection closed in the middle of a chunked response body.");
             _chunkRemaining -= read;
             return read;
         }
 
-        private long ReadChunkSize()
+        private static long ParseChunkSize(string line)
         {
-            string line = ReadLineRaw();
             int semi = line.IndexOf(';');
             if (semi >= 0) line = line.Substring(0, semi);
             line = line.Trim();
-            return Convert.ToInt64(line, 16);
+            try
+            {
+                long size = Convert.ToInt64(line, 16);
+                if (size < 0) throw new IOException("Invalid chunk size: " + line);
+                return size;
+            }
+            catch (Exception ex) when (ex is FormatException || ex is ArgumentException || ex is OverflowException)
+            {
+                throw new IOException("Invalid chunk size: " + line, ex);
+            }
         }
 
-        private string ReadLineRaw()
+        private async ValueTask<string> ReadLineRawAsync(bool async, CancellationToken ct)
         {
             var sb = new System.Text.StringBuilder();
             while (true)
             {
-                int b = ReadRawByte();
-                if (b < 0 || b == '\n') break;
+                int b = await ReadRawByteAsync(async, ct).ConfigureAwait(false);
+                if (b < 0) throw new IOException("Connection closed in the middle of a chunked response body.");
+                if (b == '\n') break;
                 if (b != '\r') sb.Append((char)b);
+                if (sb.Length > 8192) throw new IOException("Chunk-size or trailer line too long.");
             }
             return sb.ToString();
         }
-
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-            => Task.Run(() => Read(buffer, offset, count), cancellationToken);
-
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-            => new(Task.Run(() =>
-            {
-                if (System.Runtime.InteropServices.MemoryMarshal.TryGetArray<byte>(buffer, out var seg))
-                    return Read(seg.Array!, seg.Offset, seg.Count);
-                byte[] tmp = new byte[buffer.Length];
-                int n = Read(tmp, 0, tmp.Length);
-                tmp.AsSpan(0, n).CopyTo(buffer.Span);
-                return n;
-            }, cancellationToken));
 
         public override bool CanRead => true;
         public override bool CanWrite => false;

@@ -16,13 +16,6 @@ Việc còn treo và đề xuất của thư viện. Mỗi mục: vấn đề, v
 - **Vì sao**: timeout của một request làm hỏng các request song song. Sửa: ghi frame bằng `_lifetime.Token`, token request chỉ dùng khi chờ lock/window rồi gửi RST_STREAM.
 - **Ngày ghi**: 2026-11-30
 
-### [Vừa] Body HTTP/1.1 đọc đồng bộ trong Task.Run, không hủy được
-
-- **Vấn đề**: `Http1ContentStream.ReadAsync` bọc `Read` đồng bộ trong `Task.Run(..., ct)`; token chỉ có tác dụng trước khi task chạy, còn `_inner.Read` (TLS native) chặn thread pool tới khi có dữ liệu. Hủy/timeout khi đang đọc body không có tác dụng và chiếm một thread mỗi lượt đọc.
-- **Vị trí**: `TqkLibrary.TlsClient/Http1/Http1ContentStream.cs:157-169`.
-- **Vì sao**: server chậm làm `HttpClient.Timeout` không cắt được việc đọc body. Sửa: cài `ReadAsync` thật gọi `_inner.ReadAsync(ct)` (đã có `CancellableOp`).
-- **Ngày ghi**: 2026-11-30
-
 ### [Thấp] Giải nén dùng ReadAsStream đồng bộ
 
 - **Vấn đề**: `ApplyDecompression` gọi `response.Content.ReadAsStream()` (bản đồng bộ) trong pipeline async.
